@@ -221,8 +221,7 @@ pub async fn runs(db: ClientDatabase, args: RunsArgs) -> Result<()> {
             };
             let execution_time = run
                 .execution_time()
-                .map(|duration| format::duration(&duration))
-                .unwrap_or_default();
+                .map_or_default(|duration| format::duration(&duration));
             Ok((
                 format::relative_date(&run.started_at()),
                 execution_time,

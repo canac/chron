@@ -52,8 +52,7 @@ async fn exec_command_once(
         job.definition
             .working_dir
             .as_ref()
-            .map(|dir| format!(" in directory \"{}\"", dir.to_string_lossy()))
-            .unwrap_or_default()
+            .map_or_default(|dir| format!(" in directory \"{}\"", dir.to_string_lossy()))
     );
 
     // Record the run in the database
