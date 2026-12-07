@@ -1,18 +1,20 @@
 use crate::chron_service::ChronService;
 use crate::chronfile::Chronfile;
 use crate::chronfile::env::Env;
-use crate::cli::{KillArgs, LogsArgs, RunArgs, RunsArgs, StatusArgs, TriggerArgs};
+use crate::cli::{JobsArgs, KillArgs, LogsArgs, RunArgs, RunsArgs, StatusArgs, TriggerArgs};
 use crate::database::{
     ClientDatabase, HostDatabase, HostServer, JobStatus, RunStatus, TerminateResult, TriggerResult,
 };
 use crate::format;
 use crate::http;
+use crate::live;
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Local, Utc};
 use colored::Colorize;
 use log::{LevelFilter, debug, error, info};
 use notify::RecursiveMode;
 use notify_debouncer_mini::{DebounceEventResult, new_debouncer};
+use std::fmt::Write as _;
 use std::io::{BufWriter, IsTerminal, Write, stdin};
 use std::path::PathBuf;
 use std::process::exit;
@@ -141,19 +143,24 @@ fn format_next_run(next_run: DateTime<Utc>) -> String {
 }
 
 /// Implementation for the `jobs` CLI command
-pub async fn jobs(db: ClientDatabase) -> Result<()> {
+pub async fn jobs(db: ClientDatabase, args: JobsArgs) -> Result<()> {
+    live::show(&db, !args.no_live, || render_jobs(&db)).await
+}
+
+async fn render_jobs(db: &ClientDatabase) -> Result<String> {
     let jobs = db.get_active_jobs().await?;
     if jobs.is_empty() {
-        println!("No jobs are running");
-        return Ok(());
+        return Ok(String::from("No jobs are running\n"));
     }
+
+    let mut output = String::new();
     for (index, job) in jobs.into_iter().enumerate() {
         if index > 0 {
-            println!();
+            writeln!(output)?;
         }
 
-        println!("{}", job.name.bold().underline());
-        println!("{}", job.config.command);
+        writeln!(output, "{}", job.name.bold().underline())?;
+        writeln!(output, "{}", job.config.command)?;
 
         let status = match job.status {
             JobStatus::Running { .. } => "running".green(),
@@ -162,25 +169,29 @@ pub async fn jobs(db: ClientDatabase) -> Result<()> {
             }
             JobStatus::Completed => "next run never".red(),
         };
-        println!("{status}");
+        writeln!(output, "{status}")?;
     }
 
-    Ok(())
+    Ok(output)
 }
 
 /// Implementation for the `status` CLI command
 pub async fn status(db: ClientDatabase, args: StatusArgs) -> Result<()> {
-    let StatusArgs { job } = args;
-    let Some(job) = db.get_active_job(job.clone()).await? else {
-        bail!("Job {job} is not running");
+    live::show(&db, !args.no_live, || render_status(&db, &args.job)).await
+}
+
+async fn render_status(db: &ClientDatabase, name: &str) -> Result<String> {
+    let Some(job) = db.get_active_job(name.to_owned()).await? else {
+        bail!("Job {name} is not running");
     };
 
-    println!("command: {}", job.config.command);
+    let mut output = String::new();
+    writeln!(output, "command: {}", job.config.command)?;
     if let Some(working_dir) = job.config.working_dir {
-        println!("working directory: {}", working_dir.display());
+        writeln!(output, "working directory: {}", working_dir.display())?;
     }
     if let Some(schedule) = job.config.schedule {
-        println!("schedule: {schedule}");
+        writeln!(output, "schedule: {schedule}")?;
     }
 
     let status = match job.status {
@@ -192,18 +203,21 @@ pub async fn status(db: ClientDatabase, args: StatusArgs) -> Result<()> {
                 .to_string()
         }
     };
-    println!("status: {status}");
+    writeln!(output, "status: {status}")?;
 
-    Ok(())
+    Ok(output)
 }
 
 /// Implementation for the `runs` CLI command
 pub async fn runs(db: ClientDatabase, args: RunsArgs) -> Result<()> {
-    let name = args.job;
-    if db.get_active_job(name.clone()).await?.is_none() {
+    live::show(&db, !args.no_live, || render_runs(&db, &args.job)).await
+}
+
+async fn render_runs(db: &ClientDatabase, name: &str) -> Result<String> {
+    if db.get_active_job(name.to_owned()).await?.is_none() {
         bail!("Job {name} is not running")
     }
-    let runs = db.get_last_runs(name.clone(), 10).await?;
+    let runs = db.get_last_runs(name.to_owned(), 10).await?;
     if runs.is_empty() {
         bail!("No runs found for job {name}");
     }
@@ -233,26 +247,31 @@ pub async fn runs(db: ClientDatabase, args: RunsArgs) -> Result<()> {
     let time_width = rows
         .iter()
         .map(|(time, _, _)| time.chars().count())
-        .chain(["time".len()])
+        .chain([format::MAX_DURATION_WIDTH + " ago".len()])
         .max()
         .unwrap_or_default();
     let execution_width = rows
         .iter()
         .map(|(_, execution_time, _)| execution_time.chars().count())
-        .chain(["execution time".len()])
+        .chain([format::MAX_DURATION_WIDTH])
         .max()
         .unwrap_or_default();
-    println!(
+    let mut output = String::new();
+    writeln!(
+        output,
         "{}  {}  {}",
         format!("{:<time_width$}", "time").bold(),
         format!("{:<execution_width$}", "execution time").bold(),
         "status".bold()
-    );
+    )?;
     for (time, execution_time, status) in rows {
-        println!("{time:<time_width$}  {execution_time:<execution_width$}  {status}");
+        writeln!(
+            output,
+            "{time:<time_width$}  {execution_time:<execution_width$}  {status}"
+        )?;
     }
 
-    Ok(())
+    Ok(output)
 }
 
 /// Stream a run's log file to stdout until the run completes

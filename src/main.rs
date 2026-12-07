@@ -14,6 +14,7 @@ mod commands;
 mod database;
 mod format;
 mod http;
+mod live;
 mod result_ext;
 
 use crate::{cli::Cli, database::ClientDatabase};
@@ -54,9 +55,9 @@ async fn main() -> Result<()> {
         Command::Run(args) => {
             commands::run(data_dir, args).await?;
         }
-        Command::Jobs => {
+        Command::Jobs(args) => {
             let db = ClientDatabase::open(data_dir).await?;
-            commands::jobs(db).await?;
+            commands::jobs(db, args).await?;
         }
         Command::Status(args) => {
             let db = ClientDatabase::open(data_dir).await?;

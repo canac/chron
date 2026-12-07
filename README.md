@@ -144,7 +144,7 @@ You can view and manage a running `chron` process through the CLI.
 
 ### `jobs` Subcommand
 
-`chron jobs` will print a table of the registered jobs, their command, and their status.
+`chron jobs` will print a table of the registered jobs, their command, and their status. In a terminal, the output updates live until you press `q`. Pass `--no-live` flag to print it once and exit.
 
 ```sh
 $ chron jobs
@@ -158,7 +158,7 @@ $ chron jobs
 
 ### `status` Subcommand
 
-`chron status [job]` will print more detailed information about a specific job.
+`chron status [job]` will print more detailed information about a specific job. It also supports live-updates and the `--no-live` flag.
 
 ```sh
 $ chron status online-backup
@@ -169,7 +169,7 @@ status: not running (next run at 2025-01-01 00:00:00 UTC)
 
 ### `runs` Subcommand
 
-`chron runs [job]` will print a table of the job's most recent runs and their exit codes.
+`chron runs [job]` will print a table of the job's most recent runs and their exit codes. It also supports live-updates and the `--no-live` flag.
 
 ```sh
 $ chron runs online-backup

@@ -5,10 +5,11 @@ use crate::database::HostServer;
 use anyhow::{Result, bail};
 use interprocess::local_socket::tokio::Stream;
 use std::path::PathBuf;
+use tokio::sync::Mutex;
 
 pub struct ClientDatabase {
     db: Database,
-    stream: Stream,
+    stream: Mutex<Stream>,
 }
 
 impl ClientDatabase {
@@ -16,15 +17,18 @@ impl ClientDatabase {
     /// The database will be able to read job information from an open `Host`.
     pub async fn open(chron_dir: PathBuf) -> Result<Self> {
         let mut stream = HostServer::connect(&chron_dir).await?;
-        let req = Request::Connect;
-        ipc::send(&mut stream, &req).await?;
-        let res = ipc::receive::<Response, _>(&mut stream).await?;
-        let Response::Connect = res else {
-            bail!("chron is not running");
-        };
+        handshake(&mut stream).await?;
 
         let db = Database::new(&chron_dir).await?;
-        Ok(Self { db, stream })
+        Ok(Self {
+            db,
+            stream: Mutex::new(stream),
+        })
+    }
+
+    /// Verify that the host is still running
+    pub async fn check_connected(&self) -> Result<()> {
+        handshake(&mut *self.stream.lock().await).await
     }
 
     /// Trigger a one-off job run
@@ -32,8 +36,9 @@ impl ClientDatabase {
         let req = Request::Trigger {
             name: name.to_owned(),
         };
-        ipc::send(&mut self.stream, &req).await?;
-        let res = ipc::receive::<Response, _>(&mut self.stream).await?;
+        let stream = self.stream.get_mut();
+        ipc::send(stream, &req).await?;
+        let res = ipc::receive::<Response, _>(stream).await?;
         let Response::Trigger { result } = res else {
             bail!("Unexpected response")
         };
@@ -45,8 +50,9 @@ impl ClientDatabase {
         let req = Request::Terminate {
             name: name.to_owned(),
         };
-        ipc::send(&mut self.stream, &req).await?;
-        let res = ipc::receive::<Response, _>(&mut self.stream).await?;
+        let stream = self.stream.get_mut();
+        ipc::send(stream, &req).await?;
+        let res = ipc::receive::<Response, _>(stream).await?;
         let Response::Terminate { result } = res else {
             bail!("Unexpected response")
         };
@@ -68,4 +74,15 @@ impl ClientDatabase {
     pub async fn get_active_job(&self, name: String) -> Result<Option<Job>> {
         self.db.get_active_job(name).await
     }
+}
+
+async fn handshake(stream: &mut Stream) -> Result<()> {
+    let connected = async {
+        ipc::send(stream, &Request::Connect).await?;
+        ipc::receive::<Response, _>(stream).await
+    };
+    let Ok(Response::Connect) = connected.await else {
+        bail!("chron is not running");
+    };
+    Ok(())
 }

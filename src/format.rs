@@ -10,6 +10,9 @@ const MS_WEEK: u64 = MS_DAY * 7;
 const MS_MONTH: u64 = MS_DAY * 30;
 const MS_YEAR: u64 = MS_DAY * 365;
 
+/// The width of the widest string that `duration` returns
+pub const MAX_DURATION_WIDTH: usize = "1000 milliseconds".len();
+
 /// Format a duration as a human-readable string
 /// Inspired by [chrono-humanize](https://github.com/imp/chrono-humanize-rs)
 pub fn duration(duration: &Duration) -> String {

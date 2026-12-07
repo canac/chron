@@ -16,15 +16,30 @@ pub struct RunArgs {
 }
 
 #[derive(Parser)]
+pub struct JobsArgs {
+    /// Disable live-updates
+    #[clap(short = 'L', long)]
+    pub no_live: bool,
+}
+
+#[derive(Parser)]
 pub struct StatusArgs {
     /// The job's name
     pub job: String,
+
+    /// Disable live-updates
+    #[clap(short = 'L', long)]
+    pub no_live: bool,
 }
 
 #[derive(Parser)]
 pub struct RunsArgs {
     /// The job's name
     pub job: String,
+
+    /// Disable live-updates
+    #[clap(short = 'L', long)]
+    pub no_live: bool,
 }
 
 #[derive(Parser)]
@@ -63,7 +78,7 @@ pub enum Command {
     Run(RunArgs),
 
     /// Print the current status of all active jobs
-    Jobs,
+    Jobs(JobsArgs),
 
     /// Print the job's current status
     Status(StatusArgs),
