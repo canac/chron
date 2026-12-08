@@ -12,9 +12,9 @@ pub struct ElapsedRuns {
     pub newest: DateTime<Utc>,
 }
 
-// Tracks when a job should run over time based on its schedule
-// The schedule is interpreted in local time, but all ScheduledJob methods
-// return Utc times
+/// Tracks when a job should run over time based on its schedule
+/// The schedule is interpreted in local time, but all `ScheduledJob` methods
+/// return Utc times
 pub struct ScheduledJob {
     schedule: Schedule,
     last_tick: DateTime<Utc>,

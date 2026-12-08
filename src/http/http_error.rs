@@ -2,12 +2,12 @@ use actix_web::{HttpResponse, ResponseError, http::StatusCode};
 use core::fmt;
 use std::error::Error;
 
+/// `HttpError` essentially wraps a `StatusCode`
 #[derive(Debug)]
 pub enum HttpError {
     GenericError(StatusCode),
 }
 
-// HttpError essentially wraps a StatusCode
 impl HttpError {
     pub fn from_status_code(status_code: StatusCode) -> Self {
         Self::GenericError(status_code)

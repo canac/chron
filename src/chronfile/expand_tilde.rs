@@ -1,7 +1,7 @@
 use crate::chronfile::env::Env;
 use std::path::PathBuf;
 
-// Expand an initial tilde component in the directory
+/// Expand an initial tilde component in the directory
 pub fn expand_tilde(dir: &PathBuf, env: &Env) -> PathBuf {
     let mut components = dir.components();
     if let Some(first_component) = components.next() {

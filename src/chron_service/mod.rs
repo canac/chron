@@ -33,7 +33,7 @@ pub struct Process {
 
 impl Process {
     /// Terminate the process and wait for it to finish terminating
-    // Returns `trues if the process was terminated successfully
+    /// Returns `true` if the process was terminated successfully
     pub async fn terminate(mut self) -> bool {
         let Some((tx_terminate, rx_terminated)) = self.terminate.take() else {
             return false;
@@ -426,7 +426,7 @@ impl ChronService {
         Ok(())
     }
 
-    // Calculate the log file directory for a job
+    /// Calculate the log file directory for a job
     fn calculate_log_dir(&self, name: &str) -> PathBuf {
         self.log_dir.join(name)
     }
