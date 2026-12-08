@@ -32,6 +32,9 @@ toml = { version = "0.9.11", default-features = false, features = ["parse", "ser
 wincode = { version = "0.4.4", features = ["derive"] }
 textwrap = "0.16.4"
 
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.30", default-features = false, features = ["fs", "signal"] }
+
 [build-dependencies]
 clap = { version = "4.1.6", features = ["derive", "env"] }
 clap_complete = "4.1.3"

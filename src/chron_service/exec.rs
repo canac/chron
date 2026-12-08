@@ -4,14 +4,21 @@ use super::{Job, RetryConfig};
 use crate::chron_service::Process;
 use crate::chronfile::RetryLimit;
 use crate::database::HostDatabase;
-use crate::result_ext::ResultExt;
 use anyhow::{Context, Result, anyhow};
 use chrono::{DateTime, Utc};
 use log::{debug, info, warn};
+#[cfg(unix)]
+use nix::sys::signal::{Signal, killpg};
+#[cfg(unix)]
+use nix::unistd::Pid;
+#[cfg(unix)]
+use std::collections::BTreeSet;
 use std::process::Stdio;
 use std::sync::Arc;
+#[cfg(unix)]
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use tokio::fs::{OpenOptions, create_dir_all};
-use tokio::process::Command;
+use tokio::process::{Child, Command};
 use tokio::sync::oneshot::{Sender, channel};
 
 /// Handle job failure by running the job's `error_command` script if configured
@@ -31,6 +38,79 @@ async fn run_error_handler(job: &Arc<Job>, exit_code: i32) -> Result<()> {
         command.current_dir(working_dir);
     }
     command.spawn()?.wait().await?;
+    Ok(())
+}
+
+/// Process groups that have not been reaped, so that a forced exit can kill them
+#[cfg(unix)]
+static LIVE_GROUPS: Mutex<BTreeSet<i32>> = Mutex::new(BTreeSet::new());
+
+#[cfg(unix)]
+fn live_groups() -> MutexGuard<'static, BTreeSet<i32>> {
+    LIVE_GROUPS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Kill the process group of every job that has not been reaped
+/// For exits that skip normal cleanup, because jobs do not share chron's process group.
+#[cfg(unix)]
+pub fn kill_all_groups() {
+    for pgid in live_groups().iter() {
+        let _ = killpg(Pid::from_raw(*pgid), Signal::SIGKILL);
+    }
+}
+
+/// Kills a process group when dropped, unless disarmed
+#[cfg(unix)]
+struct GroupGuard(Option<Pid>);
+
+#[cfg(unix)]
+impl GroupGuard {
+    fn new(pgid: Pid) -> Self {
+        live_groups().insert(pgid.as_raw());
+        Self(Some(pgid))
+    }
+
+    /// Must be called once the group leader is reaped, because its pgid can then be reused
+    fn disarm(&mut self) {
+        if let Some(pgid) = self.0.take() {
+            live_groups().remove(&pgid.as_raw());
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for GroupGuard {
+    fn drop(&mut self) {
+        if let Some(pgid) = self.0.take() {
+            let _ = killpg(pgid, Signal::SIGKILL);
+            live_groups().remove(&pgid.as_raw());
+        }
+    }
+}
+
+/// Kill a job's process along with its process group, and wait for it to exit
+async fn kill_process(process: &mut Child, pid: u32) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use nix::errno::Errno;
+
+        // ESRCH means the group already exited, and macOS gives EPERM when only an unreaped leader remains
+        match killpg(Pid::from_raw(i32::try_from(pid)?), Signal::SIGKILL) {
+            Ok(()) | Err(Errno::ESRCH | Errno::EPERM) => {}
+            Err(err) => return Err(err.into()),
+        }
+        process.wait().await?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        match process.kill().await {
+            Ok(()) => {}
+            // InvalidInput means the process already exited
+            Err(err) if err.kind() == std::io::ErrorKind::InvalidInput => {}
+            Err(err) => return Err(err.into()),
+        }
+    }
     Ok(())
 }
 
@@ -89,6 +169,9 @@ async fn exec_command_once(
         .stdout(log_file.try_clone().context("Failed to clone log file")?)
         .stderr(log_file)
         .kill_on_drop(true);
+    // Its own process group lets kill reach the commands the shell starts
+    #[cfg(unix)]
+    command.process_group(0);
     if let Some(working_dir) = &job.definition.working_dir {
         command.current_dir(working_dir);
     }
@@ -99,6 +182,9 @@ async fn exec_command_once(
     let pid = process
         .id()
         .ok_or_else(|| anyhow!("Process has already exited"))?;
+    // kill_on_drop only reaches the shell, so this covers the rest of the group on early returns
+    #[cfg(unix)]
+    let mut group_guard = GroupGuard::new(Pid::from_raw(i32::try_from(pid)?));
 
     let (tx_terminate, rx_terminate) = channel();
     let (tx_terminated, rx_terminated) = channel();
@@ -122,14 +208,18 @@ async fn exec_command_once(
             Ok(()) = rx_terminate => {
                 info!("{}: killing running process \"{}\"", job.name, job.definition.command);
 
-                // Ignore InvalidInput errors, which are because the process already terminated
-                process.kill().await.filter_err(|err| err.kind() != std::io::ErrorKind::InvalidInput).with_context(|| {
+                kill_process(&mut process, pid).await.with_context(|| {
                     format!("Failed to terminate command {}", job.definition.command)
                 })?;
+                #[cfg(unix)]
+                group_guard.disarm();
                 (None, true)
             }
             status = process.wait() => {
-                (status?.code(), false)
+                let status = status?;
+                #[cfg(unix)]
+                group_guard.disarm();
+                (status.code(), false)
             }
         };
 

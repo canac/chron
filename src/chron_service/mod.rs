@@ -3,6 +3,8 @@ mod exec;
 mod scheduled_job;
 mod sleep;
 
+#[cfg(unix)]
+pub use self::exec::kill_all_groups;
 use self::exec::exec_command;
 use self::scheduled_job::{ElapsedRuns, ScheduledJob};
 use self::sleep::sleep_until;

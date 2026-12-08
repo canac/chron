@@ -26,6 +26,49 @@ use tokio::runtime::Handle;
 use tokio::sync::RwLock;
 use tokio::sync::oneshot::channel;
 
+/// Signals that request a shutdown: Ctrl-C everywhere, plus SIGTERM and SIGHUP on unix
+struct ShutdownSignals {
+    #[cfg(unix)]
+    sigterm: tokio::signal::unix::Signal,
+    #[cfg(unix)]
+    sighup: tokio::signal::unix::Signal,
+}
+
+impl ShutdownSignals {
+    /// Start listening, which replaces the default actions of exiting immediately
+    fn new() -> Result<Self> {
+        #[cfg(unix)]
+        use tokio::signal::unix::{SignalKind, signal};
+        Ok(Self {
+            #[cfg(unix)]
+            sigterm: signal(SignalKind::terminate()).context("Failed to listen for SIGTERM")?,
+            #[cfg(unix)]
+            sighup: signal(SignalKind::hangup()).context("Failed to listen for SIGHUP")?,
+        })
+    }
+
+    /// Wait for the next shutdown signal
+    async fn recv(&mut self) {
+        #[cfg(unix)]
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = self.sigterm.recv() => {}
+            _ = self.sighup.recv() => detach_from_terminal(),
+        }
+        #[cfg(not(unix))]
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+/// Point stdout and stderr at /dev/null, because logging panics when writing to a hung up terminal
+#[cfg(unix)]
+fn detach_from_terminal() {
+    if let Ok(null) = std::fs::OpenOptions::new().write(true).open("/dev/null") {
+        let _ = nix::unistd::dup2_stdout(&null);
+        let _ = nix::unistd::dup2_stderr(&null);
+    }
+}
+
 /// Implementation for the `run` CLI command
 pub async fn run(chron_dir: PathBuf, args: RunArgs) -> Result<()> {
     let RunArgs {
@@ -86,15 +129,18 @@ pub async fn run(chron_dir: PathBuf, args: RunArgs) -> Result<()> {
         .context("Failed to start chronfile watcher")?;
 
     let (tx, rx) = channel();
+    let mut signals = ShutdownSignals::new()?;
     tokio::spawn(async move {
-        let _ = tokio::signal::ctrl_c().await;
+        signals.recv().await;
         info!("Shutting down gracefully...");
         if stdin().is_terminal() {
             info!("To shut down immediately, press Ctrl-C again");
         }
         let _ = tx.send(());
 
-        let _ = tokio::signal::ctrl_c().await;
+        signals.recv().await;
+        #[cfg(unix)]
+        crate::chron_service::kill_all_groups();
         info!("Shutting down forcefully");
         exit(1);
     });
