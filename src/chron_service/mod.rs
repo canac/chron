@@ -21,8 +21,8 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
 use tokio::spawn;
-use tokio::sync::RwLock;
 use tokio::sync::oneshot::{Receiver, Sender, channel};
+use tokio::sync::{Mutex, Notify, RwLock};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -54,6 +54,9 @@ pub struct Job {
     #[allow(clippy::struct_field_names)]
     pub scheduled_job: Option<RwLock<ScheduledJob>>,
     pub next_attempt: RwLock<Option<DateTime<Utc>>>,
+    /// Receives the run id of the next attempt, which a trigger is waiting on
+    pub pending_trigger: Mutex<Option<Sender<u32>>>,
+    pub retry: Notify,
     pub cancel: CancellationToken,
 }
 
@@ -103,6 +106,14 @@ impl Job {
             next_run,
             retry_config,
         })
+    }
+
+    /// Forget any pending retry, failing a trigger that is waiting on it
+    pub async fn clear_retry(&self) {
+        // Holding the processes lock keeps a trigger from parking between these writes
+        let _processes = self.running_processes.write().await;
+        *self.next_attempt.write().await = None;
+        self.pending_trigger.lock().await.take();
     }
 
     /// Terminate the running processes and return its pid
@@ -208,7 +219,7 @@ impl ChronService {
         }
     }
 
-    /// Trigger a one-off job run if it's not already running
+    /// Trigger a one-off job run if it's not already running, or start a pending retry now
     pub async fn trigger(&mut self, name: &str) -> Result<TriggerResult> {
         let Some(task) = self.jobs.get_mut(name) else {
             return Ok(TriggerResult::NotFound);
@@ -218,15 +229,25 @@ impl ChronService {
         if let Some(process) = processes_guard.values().next() {
             return Ok(TriggerResult::Running { pid: process.pid });
         }
-        drop(processes_guard);
-
         let (tx, rx) = channel();
-        let db = Arc::clone(&self.db);
-        task.trigger_handle = Some(spawn(async move {
-            exec_command(&db, &job, &RetryConfig::default(), &Utc::now(), Some(tx)).await;
-        }));
+        if job.next_attempt.read().await.is_some() {
+            // The retry loop takes tx when it starts the next attempt, which needs the processes lock held here
+            *job.pending_trigger.lock().await = Some(tx);
+            drop(processes_guard);
 
-        Ok(TriggerResult::Started { run_id: rx.await? })
+            job.retry.notify_one();
+        } else {
+            drop(processes_guard);
+
+            let db = Arc::clone(&self.db);
+            task.trigger_handle = Some(spawn(async move {
+                exec_command(&db, &job, &RetryConfig::default(), &Utc::now(), Some(tx)).await;
+            }));
+        }
+
+        Ok(TriggerResult::Started {
+            run_id: rx.await.context("Run was canceled before it started")?,
+        })
     }
 
     /// Terminate a collection of jobs and wait for all of their tasks complete
@@ -298,6 +319,8 @@ impl ChronService {
             running_processes: RwLock::default(),
             scheduled_job: None,
             next_attempt: RwLock::default(),
+            pending_trigger: Mutex::default(),
+            retry: Notify::new(),
             cancel: CancellationToken::new(),
         });
         let job_copy = Arc::clone(&job);
@@ -349,6 +372,8 @@ impl ChronService {
             running_processes: RwLock::default(),
             scheduled_job: Some(RwLock::new(scheduled_job)),
             next_attempt: RwLock::default(),
+            pending_trigger: Mutex::default(),
+            retry: Notify::new(),
             cancel: CancellationToken::new(),
         });
         let job_copy = Arc::clone(&job);
@@ -378,6 +403,9 @@ impl ChronService {
                             .to_text_en(Accuracy::Precise, Tense::Present);
                         debug!("{name}: scheduled for {scheduled_time} ({late} late)");
 
+                        if job.terminate().await.is_some() {
+                            warn!("{name}: terminating triggered run");
+                        }
                         let mut handle = {
                             let db = Arc::clone(&db);
                             let job = Arc::clone(&job);
@@ -392,6 +420,7 @@ impl ChronService {
                                     warn!("{name}: terminating existing run");
                                     job.terminate().await;
                                     handle.abort();
+                                    job.clear_retry().await;
                                 }
                             }
                         } else {

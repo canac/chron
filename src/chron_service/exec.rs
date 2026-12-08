@@ -188,13 +188,19 @@ async fn exec_command_once(
 
     let (tx_terminate, rx_terminate) = channel();
     let (tx_terminated, rx_terminated) = channel();
-    job.running_processes.write().await.insert(
+    let mut processes = job.running_processes.write().await;
+    let run_id_tx = match run_id_tx {
+        Some(tx) => Some(tx),
+        None => job.pending_trigger.lock().await.take(),
+    };
+    processes.insert(
         run.id,
         Process {
             pid,
             terminate: Some((tx_terminate, rx_terminated)),
         },
     );
+    drop(processes);
 
     let result = async {
         // Link the process to the database run
@@ -278,7 +284,7 @@ pub async fn exec_command(
         RetryLimit::Limited(limit) => limit.to_string(),
     };
     let mut run_id_tx = run_id_tx;
-    for attempt in 0.. {
+    'attempts: for attempt in 0.. {
         if attempt > 0 {
             debug!("{name}: retry attempt {attempt} of {num_attempts}");
         }
@@ -289,17 +295,27 @@ pub async fn exec_command(
         };
         match exec_command_once(db, job, retry_config, &attempt, run_id_tx.take()).await {
             // Wait until the next attempt before looping again
-            Ok(Some(next_attempt)) => {
+            Ok(Some(next_attempt)) => loop {
                 tokio::select! {
                     biased;
-                    () = job.cancel.cancelled() => break,
-                    () = sleep_until(next_attempt) => {}
+                    () = job.cancel.cancelled() => {
+                        job.clear_retry().await;
+                        break 'attempts;
+                    }
+                    () = sleep_until(next_attempt) => break,
+                    () = job.retry.notified() => {
+                        // A wakeup left over from a trigger that an earlier attempt already served
+                        if job.pending_trigger.lock().await.is_some() {
+                            break;
+                        }
+                    }
                 }
-            }
+            },
             // There are no more attempts
             Ok(None) => break,
             Err(err) => {
                 debug!("{name}: failed with error:\n{err:?}");
+                job.clear_retry().await;
                 break;
             }
         }
