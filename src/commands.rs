@@ -182,7 +182,7 @@ pub async fn status(db: ClientDatabase, args: StatusArgs) -> Result<()> {
 
 async fn render_status(db: &ClientDatabase, name: &str) -> Result<String> {
     let Some(job) = db.get_active_job(name.to_owned()).await? else {
-        bail!("Job {name} is not running");
+        bail!("Job {name} not found");
     };
 
     let mut output = String::new();
@@ -215,7 +215,7 @@ pub async fn runs(db: ClientDatabase, args: RunsArgs) -> Result<()> {
 
 async fn render_runs(db: &ClientDatabase, name: &str) -> Result<String> {
     if db.get_active_job(name.to_owned()).await?.is_none() {
-        bail!("Job {name} is not running")
+        bail!("Job {name} not found")
     }
     let runs = db.get_last_runs(name.to_owned(), 10).await?;
     if runs.is_empty() {
@@ -316,14 +316,16 @@ pub async fn logs(db: ClientDatabase, args: LogsArgs) -> Result<()> {
         follow,
     } = args;
 
-    let job = db.get_active_job(name.clone()).await?;
-    let run_id = db
+    let Some(job) = db.get_active_job(name.clone()).await? else {
+        bail!("Job {name} not found")
+    };
+    let Some(run_id) = db
         .get_last_runs(name.clone(), 1)
         .await?
         .first()
-        .map(|run| run.id);
-    let (Some(job), Some(run_id)) = (job, run_id) else {
-        bail!("Job {name} is not running")
+        .map(|run| run.id)
+    else {
+        bail!("No runs found for job {name}")
     };
 
     let file = OpenOptions::new()
