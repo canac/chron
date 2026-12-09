@@ -66,7 +66,8 @@ impl Chronfile {
 
 /// Validate a job name
 fn validate_name(name: &str) -> Result<()> {
-    if name.starts_with('-')
+    if name.is_empty()
+        || name.starts_with('-')
         || name.ends_with('-')
         || name.contains("--")
         || name
@@ -135,6 +136,17 @@ disabled = true",
         assert!(jobs.contains_key("startup"));
         assert!(!jobs.contains_key("scheduled"));
         Ok(())
+    }
+
+    #[test]
+    fn test_empty_name() {
+        assert!(
+            load_chronfile(
+                "[jobs.\"\"]
+command = 'echo'"
+            )
+            .is_err()
+        );
     }
 
     #[test]
