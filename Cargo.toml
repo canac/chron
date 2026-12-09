@@ -45,3 +45,6 @@ codegen-units = 1
 lto = true
 panic = "abort"
 strip = true
+
+[dev-dependencies]
+chrono-tz = "0.10.4"

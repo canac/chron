@@ -19,6 +19,20 @@ impl HostDatabase {
         Ok(Self { db })
     }
 
+    /// Open an empty in-memory database
+    #[cfg(test)]
+    pub async fn open_in_memory() -> Result<Self> {
+        Ok(Self {
+            db: Database::new_in_memory().await?,
+        })
+    }
+
+    /// Read every run of a job, including starting runs, oldest first
+    #[cfg(test)]
+    pub async fn get_all_runs(&self, name: String) -> Result<Vec<Run>> {
+        self.db.get_all_runs(name).await
+    }
+
     pub async fn insert_run(
         &self,
         name: String,

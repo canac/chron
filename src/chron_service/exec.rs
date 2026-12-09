@@ -1,28 +1,36 @@
-use super::attempt::Attempt;
-use super::sleep::sleep_until;
-use super::{Job, RetryConfig};
-use crate::chron_service::Process;
-use crate::chronfile::RetryLimit;
-use crate::database::HostDatabase;
+use super::Job;
+use super::runner::{Process, Runner};
 use anyhow::{Context, Result, anyhow};
-use chrono::{DateTime, Utc};
-use log::{debug, info, warn};
 #[cfg(unix)]
 use nix::sys::signal::{Signal, killpg};
 #[cfg(unix)]
 use nix::unistd::Pid;
 #[cfg(unix)]
 use std::collections::BTreeSet;
+use std::io;
 use std::process::Stdio;
-use std::sync::Arc;
 #[cfg(unix)]
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use tokio::fs::{OpenOptions, create_dir_all};
 use tokio::process::{Child, Command};
-use tokio::sync::oneshot::{Sender, channel};
+
+/// Runs jobs' commands with their shell, each in its own process group
+pub struct ShellRunner;
+
+impl Runner for ShellRunner {
+    type Process = RunningProcess;
+
+    async fn spawn(&self, job: &Job, run_id: u32) -> Result<RunningProcess> {
+        spawn_command(job, run_id).await
+    }
+
+    async fn run_error_handler(&self, job: &Job, exit_code: i32) -> Result<()> {
+        run_error_handler(job, exit_code).await
+    }
+}
 
 /// Handle job failure by running the job's `error_command` script if configured
-async fn run_error_handler(job: &Arc<Job>, exit_code: i32) -> Result<()> {
+async fn run_error_handler(job: &Job, exit_code: i32) -> Result<()> {
     let Some(on_error_script) = &job.config.on_error else {
         return Ok(());
     };
@@ -88,68 +96,57 @@ impl Drop for GroupGuard {
     }
 }
 
-/// Kill a job's process along with its process group, and wait for it to exit
-async fn kill_process(process: &mut Child, pid: u32) -> Result<()> {
+/// A job's spawned command
+/// Dropping it before the process is reaped kills the process and its entire process group.
+pub struct RunningProcess {
+    pid: u32,
+    child: Child,
     #[cfg(unix)]
-    {
-        use nix::errno::Errno;
-
-        // ESRCH means the group already exited, and macOS gives EPERM when only an unreaped leader remains
-        match killpg(Pid::from_raw(i32::try_from(pid)?), Signal::SIGKILL) {
-            Ok(()) | Err(Errno::ESRCH | Errno::EPERM) => {}
-            Err(err) => return Err(err.into()),
-        }
-        process.wait().await?;
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = pid;
-        match process.kill().await {
-            Ok(()) => {}
-            // InvalidInput means the process already exited
-            Err(err) if err.kind() == std::io::ErrorKind::InvalidInput => {}
-            Err(err) => return Err(err.into()),
-        }
-    }
-    Ok(())
+    group_guard: GroupGuard,
 }
 
-/// Execute the specified command without retries
-/// Return its next attempt time, if any
-#[allow(clippy::too_many_lines)]
-async fn exec_command_once(
-    db: &Arc<HostDatabase>,
-    job: &Arc<Job>,
-    retry_config: &RetryConfig,
-    attempt: &Attempt<'_>,
-    run_id_tx: Option<Sender<u32>>,
-) -> Result<Option<DateTime<Utc>>> {
-    let name = job.name.clone();
-    info!(
-        "{name}: running \"{}\" with shell \"{}\"{}",
-        job.definition.command,
-        job.config.shell,
-        job.definition
-            .working_dir
-            .as_ref()
-            .map_or_default(|dir| format!(" in directory \"{}\"", dir.to_string_lossy()))
-    );
+impl Process for RunningProcess {
+    fn pid(&self) -> u32 {
+        self.pid
+    }
 
-    // Record the run in the database
-    let run = db
-        .insert_run(
-            name.clone(),
-            attempt.scheduled_time.naive_utc(),
-            attempt.attempt,
-            retry_config.limit,
-        )
-        .await?;
+    async fn wait(&mut self) -> io::Result<Option<i32>> {
+        let status = self.child.wait().await?;
+        #[cfg(unix)]
+        self.group_guard.disarm();
+        Ok(status.code())
+    }
 
+    /// Kill the process along with its process group, and wait for it to exit
+    async fn kill(&mut self) -> Result<Option<i32>> {
+        #[cfg(unix)]
+        {
+            use nix::errno::Errno;
+
+            // ESRCH means the group already exited, and macOS gives EPERM when only an unreaped leader remains
+            match killpg(Pid::from_raw(i32::try_from(self.pid)?), Signal::SIGKILL) {
+                Ok(()) | Err(Errno::ESRCH | Errno::EPERM) => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
+        #[cfg(not(unix))]
+        match self.child.kill().await {
+            Ok(()) => {}
+            // InvalidInput means the process already exited
+            Err(err) if err.kind() == io::ErrorKind::InvalidInput => {}
+            Err(err) => return Err(err.into()),
+        }
+        Ok(self.wait().await?)
+    }
+}
+
+/// Open the run's log file and spawn the job's command in its own process group
+async fn spawn_command(job: &Job, run_id: u32) -> Result<RunningProcess> {
     // Open the log file, creating the directory if necessary
     create_dir_all(&job.log_dir)
         .await
         .with_context(|| format!("Failed to create log dir {}", job.log_dir.display()))?;
-    let log_path = job.log_dir.join(format!("{}.log", run.id));
+    let log_path = job.log_dir.join(format!("{run_id}.log"));
     let mut open_options = OpenOptions::new();
     open_options.create(true).append(true);
     #[cfg(unix)]
@@ -161,7 +158,6 @@ async fn exec_command_once(
         .into_std()
         .await;
 
-    // Run the command
     let mut command = Command::new(&job.config.shell);
     command
         .args(["-c", &job.definition.command])
@@ -175,149 +171,18 @@ async fn exec_command_once(
     if let Some(working_dir) = &job.definition.working_dir {
         command.current_dir(working_dir);
     }
-    let mut process = command
+    let child = command
         .spawn()
         .with_context(|| format!("Failed to run command {}", job.definition.command))?;
 
-    let pid = process
+    let pid = child
         .id()
         .ok_or_else(|| anyhow!("Process has already exited"))?;
-    // kill_on_drop only reaches the shell, so this covers the rest of the group on early returns
-    #[cfg(unix)]
-    let mut group_guard = GroupGuard::new(Pid::from_raw(i32::try_from(pid)?));
-
-    let (tx_terminate, rx_terminate) = channel();
-    let (tx_terminated, rx_terminated) = channel();
-    let mut processes = job.running_processes.write().await;
-    let run_id_tx = match run_id_tx {
-        Some(tx) => Some(tx),
-        None => job.pending_trigger.lock().await.take(),
-    };
-    processes.insert(
-        run.id,
-        Process {
-            pid,
-            terminate: Some((tx_terminate, rx_terminated)),
-        },
-    );
-    drop(processes);
-
-    let result = async {
-        // Link the process to the database run
-        db.set_run_pid(run.id, pid).await?;
-        if let Some(tx) = run_id_tx {
-            let _ = tx.send(run.id);
-        }
-
-        // Wait for the process to exit
-        let (status_code, terminated) = tokio::select! {
-            Ok(()) = rx_terminate => {
-                info!("{}: killing running process \"{}\"", job.name, job.definition.command);
-
-                kill_process(&mut process, pid).await.with_context(|| {
-                    format!("Failed to terminate command {}", job.definition.command)
-                })?;
-                #[cfg(unix)]
-                group_guard.disarm();
-                (None, true)
-            }
-            status = process.wait() => {
-                let status = status?;
-                #[cfg(unix)]
-                group_guard.disarm();
-                (status.code(), false)
-            }
-        };
-
-        // Update the run status code in the database
-        let next_attempt = if terminated {
-            None
-        } else {
-            attempt.next_attempt(status_code, retry_config)
-        };
-        *job.next_attempt.write().await = next_attempt;
-        let next_scheduled_run = job.next_scheduled_run().await;
-        db.complete_run(
-            name.clone(),
-            run.id,
-            status_code,
-            next_attempt.or(next_scheduled_run).as_ref(),
-        )
-        .await?;
-
-        Ok::<_, anyhow::Error>((status_code, terminated, next_attempt))
-    }
-    .await;
-
-    // Clear the process only after saving the run status to the database and even on error for data consistency
-    job.running_processes.write().await.remove(&run.id);
-    let (status_code, terminated, next_attempt) = result?;
-
-    if let Some(code) = status_code
-        && code != 0
-    {
-        warn!("{name}: failed with exit code {code}");
-        if let Err(err) = run_error_handler(job, code).await {
-            warn!("Failed to run error handler: {err}");
-        }
-    }
-
-    // Notify the caller that post-termination cleanup is complete
-    if terminated {
-        let _ = tx_terminated.send(());
-    }
-
-    Ok(next_attempt)
-}
-
-/// Execute the job's command, handling retries
-pub async fn exec_command(
-    db: &Arc<HostDatabase>,
-    job: &Arc<Job>,
-    retry_config: &RetryConfig,
-    scheduled_time: &DateTime<Utc>,
-    run_id_tx: Option<Sender<u32>>,
-) {
-    let name = job.name.clone();
-    let num_attempts = match retry_config.limit {
-        RetryLimit::Unlimited => "unlimited".to_owned(),
-        RetryLimit::Limited(limit) => limit.to_string(),
-    };
-    let mut run_id_tx = run_id_tx;
-    'attempts: for attempt in 0.. {
-        if attempt > 0 {
-            debug!("{name}: retry attempt {attempt} of {num_attempts}");
-        }
-
-        let attempt = Attempt {
-            scheduled_time,
-            attempt,
-        };
-        match exec_command_once(db, job, retry_config, &attempt, run_id_tx.take()).await {
-            // Wait until the next attempt before looping again
-            Ok(Some(next_attempt)) => loop {
-                tokio::select! {
-                    biased;
-                    () = job.cancel.cancelled() => {
-                        job.clear_retry().await;
-                        break 'attempts;
-                    }
-                    () = sleep_until(next_attempt) => break,
-                    () = job.retry.notified() => {
-                        // A wakeup left over from a trigger that an earlier attempt already served
-                        if job.pending_trigger.lock().await.is_some() {
-                            break;
-                        }
-                    }
-                }
-            },
-            // There are no more attempts
-            Ok(None) => break,
-            Err(err) => {
-                debug!("{name}: failed with error:\n{err:?}");
-                job.clear_retry().await;
-                break;
-            }
-        }
-    }
+    Ok(RunningProcess {
+        pid,
+        // kill_on_drop only reaches the shell, so this covers the rest of the group
+        #[cfg(unix)]
+        group_guard: GroupGuard::new(Pid::from_raw(i32::try_from(pid)?)),
+        child,
+    })
 }

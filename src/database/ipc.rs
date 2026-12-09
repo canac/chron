@@ -12,6 +12,7 @@ pub enum Request {
 }
 
 #[derive(SchemaRead, SchemaWrite)]
+#[cfg_attr(test, derive(Debug))]
 pub enum TriggerResult {
     Started { run_id: u32 },
     Running { pid: u32 },
@@ -19,6 +20,7 @@ pub enum TriggerResult {
 }
 
 #[derive(SchemaRead, SchemaWrite)]
+#[cfg_attr(test, derive(Debug))]
 pub enum TerminateResult {
     Terminated { pid: u32 },
     NotRunning,

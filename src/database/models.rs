@@ -128,6 +128,18 @@ impl Run {
         })
     }
 
+    /// Return the run's raw state column
+    #[cfg(test)]
+    pub fn state(&self) -> &str {
+        &self.state
+    }
+
+    /// Return the run's process id
+    #[cfg(test)]
+    pub const fn pid(&self) -> Option<u32> {
+        self.pid
+    }
+
     /// Return the run's start time
     pub fn started_at(&self) -> DateTime<Local> {
         Local.from_utc_datetime(&self.started_at)

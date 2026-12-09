@@ -25,6 +25,30 @@ impl Database {
         Ok(Self { client })
     }
 
+    /// Create a new in-memory Database instance
+    #[cfg(test)]
+    pub async fn new_in_memory() -> Result<Self> {
+        let client = ClientBuilder::new().open().await?;
+        let db = Self { client };
+        db.init().await?;
+        Ok(db)
+    }
+
+    /// Read every run of a job, including starting runs, oldest first
+    #[cfg(test)]
+    pub async fn get_all_runs(&self, name: String) -> Result<Vec<Run>> {
+        Ok(self
+            .client
+            .conn(move |conn| {
+                let mut statement =
+                    conn.prepare("SELECT * FROM run WHERE job_name = ?1 ORDER BY id")?;
+                statement
+                    .query_map((name,), Run::from_row)?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .await?)
+    }
+
     /// Create the database tables
     pub async fn init(&self) -> Result<()> {
         self.client
@@ -420,10 +444,7 @@ mod tests {
     use super::*;
 
     async fn open_db() -> Database {
-        let client = ClientBuilder::new().open().await.unwrap();
-        let db = Database { client };
-        db.init().await.unwrap();
-        db
+        Database::new_in_memory().await.unwrap()
     }
 
     async fn initialize_job(db: &Database, name: String) {

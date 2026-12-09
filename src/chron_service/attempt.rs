@@ -1,17 +1,17 @@
 use crate::chronfile::{RetryConfig, RetryLimit};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 
-pub struct Attempt<'t> {
-    pub scheduled_time: &'t DateTime<Utc>,
+pub struct Attempt {
     pub attempt: usize,
 }
 
-impl Attempt<'_> {
+impl Attempt {
     /// Given a command's status code and its retry config, determine when its next attempt should be made, if any
     pub fn next_attempt(
         &self,
         status_code: Option<i32>,
         retry_config: &RetryConfig,
+        now: DateTime<Utc>,
     ) -> Option<DateTime<Utc>> {
         if let RetryLimit::Limited(limit) = retry_config.limit
             && self.attempt >= limit
@@ -21,16 +21,18 @@ impl Attempt<'_> {
         }
 
         if status_code == Some(0) {
-            None
-        } else {
-            Some(Utc::now() + retry_config.delay.unwrap_or_default())
+            return None;
         }
+        // A delay too large to represent as a date means the run is never retried
+        let delay = TimeDelta::from_std(retry_config.delay.unwrap_or_default()).ok()?;
+        now.checked_add_signed(delay)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use crate::chronfile::RetryLimit;
+    use std::time::Duration;
 
     use super::*;
 
@@ -44,22 +46,16 @@ mod tests {
             delay: None,
         };
 
-        let scheduled_time = &Utc::now();
+        let now = Utc::now();
         assert!(
-            Attempt {
-                scheduled_time,
-                attempt: 0,
-            }
-            .next_attempt(SUCCESS_CODE, &retry_config)
-            .is_none()
+            Attempt { attempt: 0 }
+                .next_attempt(SUCCESS_CODE, &retry_config, now)
+                .is_none()
         );
         assert!(
-            Attempt {
-                scheduled_time,
-                attempt: 0,
-            }
-            .next_attempt(FAILURE_CODE, &retry_config)
-            .is_none()
+            Attempt { attempt: 0 }
+                .next_attempt(FAILURE_CODE, &retry_config, now)
+                .is_none()
         );
     }
 
@@ -70,22 +66,16 @@ mod tests {
             delay: None,
         };
 
-        let scheduled_time = &Utc::now();
+        let now = Utc::now();
         assert!(
-            Attempt {
-                scheduled_time,
-                attempt: 0,
-            }
-            .next_attempt(SUCCESS_CODE, &retry_config)
-            .is_none()
+            Attempt { attempt: 0 }
+                .next_attempt(SUCCESS_CODE, &retry_config, now)
+                .is_none()
         );
         assert!(
-            Attempt {
-                scheduled_time,
-                attempt: 0,
-            }
-            .next_attempt(FAILURE_CODE, &retry_config)
-            .is_some()
+            Attempt { attempt: 0 }
+                .next_attempt(FAILURE_CODE, &retry_config, now)
+                .is_some()
         );
     }
 
@@ -96,30 +86,21 @@ mod tests {
             delay: None,
         };
 
-        let scheduled_time = &Utc::now();
+        let now = Utc::now();
         assert!(
-            Attempt {
-                scheduled_time,
-                attempt: 0,
-            }
-            .next_attempt(FAILURE_CODE, &retry_config)
-            .is_some()
+            Attempt { attempt: 0 }
+                .next_attempt(FAILURE_CODE, &retry_config, now)
+                .is_some()
         );
         assert!(
-            Attempt {
-                scheduled_time,
-                attempt: 1,
-            }
-            .next_attempt(FAILURE_CODE, &retry_config)
-            .is_some()
+            Attempt { attempt: 1 }
+                .next_attempt(FAILURE_CODE, &retry_config, now)
+                .is_some()
         );
         assert!(
-            Attempt {
-                scheduled_time,
-                attempt: 2,
-            }
-            .next_attempt(FAILURE_CODE, &retry_config)
-            .is_none()
+            Attempt { attempt: 2 }
+                .next_attempt(FAILURE_CODE, &retry_config, now)
+                .is_none()
         );
     }
 
@@ -130,30 +111,36 @@ mod tests {
             delay: None,
         };
 
-        let scheduled_time = &Utc::now();
+        let now = Utc::now();
         assert!(
-            Attempt {
-                scheduled_time,
-                attempt: 0,
-            }
-            .next_attempt(FAILURE_CODE, &retry_config)
-            .is_some()
+            Attempt { attempt: 0 }
+                .next_attempt(FAILURE_CODE, &retry_config, now)
+                .is_some()
+        );
+        assert!(
+            Attempt { attempt: 1000 }
+                .next_attempt(FAILURE_CODE, &retry_config, now)
+                .is_some()
         );
         assert!(
             Attempt {
-                scheduled_time,
-                attempt: 1000,
-            }
-            .next_attempt(FAILURE_CODE, &retry_config)
-            .is_some()
-        );
-        assert!(
-            Attempt {
-                scheduled_time,
                 attempt: usize::MAX,
             }
-            .next_attempt(FAILURE_CODE, &retry_config)
+            .next_attempt(FAILURE_CODE, &retry_config, now)
             .is_some()
         );
+    }
+
+    #[test]
+    fn test_next_attempt_delay_overflow() {
+        let now = Utc::now();
+        let retry_config = RetryConfig {
+            limit: RetryLimit::Unlimited,
+            delay: Some(Duration::MAX),
+        };
+
+        let next_attempt = Attempt { attempt: 0 }.next_attempt(FAILURE_CODE, &retry_config, now);
+
+        assert_eq!(next_attempt, None);
     }
 }
