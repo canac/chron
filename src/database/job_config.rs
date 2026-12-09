@@ -18,7 +18,7 @@ impl JobConfig {
         Self {
             schedule: job.definition.schedule.clone(),
             command: job.definition.command.clone(),
-            shell: job.config.shell.clone(),
+            shell: job.shell().to_owned(),
             working_dir: job.definition.working_dir.clone(),
             log_dir: job.log_dir.clone(),
         }

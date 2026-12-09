@@ -8,7 +8,10 @@ pub use self::job_definition::JobDefinition;
 use self::job_definition::RawJobDefinition;
 pub use self::retry_config::{RetryConfig, RetryLimit};
 pub use crate::chronfile::config::Config;
-use crate::chronfile::{config::RawConfig, env::Env};
+use crate::chronfile::{
+    config::{DEFAULT_SHELL, RawConfig},
+    env::Env,
+};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use std::{collections::HashMap, path::PathBuf};
@@ -44,7 +47,7 @@ impl Chronfile {
 
         Ok(Self {
             config: Config {
-                shell: raw.config.shell.unwrap_or_else(|| env.shell.clone()),
+                shell: raw.config.shell.unwrap_or_else(|| DEFAULT_SHELL.to_owned()),
                 on_error: raw.config.on_error,
             },
             jobs,
@@ -213,13 +216,37 @@ onError = 'echo failed'",
         assert_eq!(chronfile.config.on_error.as_deref(), Some("echo failed"));
 
         let chronfile = load_chronfile("[config]")?;
-        assert_eq!(chronfile.config.shell, "shell");
+        assert_eq!(chronfile.config.shell, DEFAULT_SHELL);
         assert_eq!(chronfile.config.on_error, None);
 
         let chronfile = load_chronfile("")?;
-        assert_eq!(chronfile.config.shell, "shell");
+        assert_eq!(chronfile.config.shell, DEFAULT_SHELL);
         assert_eq!(chronfile.config.on_error, None);
 
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(not(target_os = "windows"))]
+    fn test_default_shell() -> Result<()> {
+        assert_eq!(load_chronfile("")?.config.shell, "/bin/sh");
+        Ok(())
+    }
+
+    #[test]
+    fn test_job_shell() -> Result<()> {
+        let jobs = load_chronfile(
+            "[jobs.custom]
+command = 'echo'
+shell = '/bin/bash'
+
+            [jobs.default]
+command = 'echo'",
+        )?
+        .jobs;
+
+        assert_eq!(jobs["custom"].shell.as_deref(), Some("/bin/bash"));
+        assert_eq!(jobs["default"].shell, None);
         Ok(())
     }
 

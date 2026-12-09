@@ -29,14 +29,55 @@ impl Runner for ShellRunner {
     }
 }
 
+#[derive(Debug, Eq, PartialEq)]
+enum ShellKind {
+    Posix,
+    Cmd,
+    PowerShell,
+}
+
+/// Identifies a shell by its file name, ignoring case and any `.exe` extension
+fn shell_kind(shell: &str) -> ShellKind {
+    let name = shell
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(shell)
+        .to_ascii_lowercase();
+    match name.strip_suffix(".exe").unwrap_or(&name) {
+        "cmd" => ShellKind::Cmd,
+        "powershell" | "pwsh" => ShellKind::PowerShell,
+        _ => ShellKind::Posix,
+    }
+}
+
+/// Builds a command that runs `script` in `shell` with the flags that shell expects
+fn shell_command(shell: &str, script: &str) -> Command {
+    let mut command = Command::new(shell);
+    match shell_kind(shell) {
+        ShellKind::Posix => {
+            command.args(["-c", script]);
+        }
+        ShellKind::Cmd => {
+            // cmd parses its own command line, so normal argument quoting would mangle the script
+            #[cfg(windows)]
+            command.raw_arg(format!("/d /s /c \"{script}\""));
+            #[cfg(not(windows))]
+            command.args(["/d", "/s", "/c", script]);
+        }
+        ShellKind::PowerShell => {
+            command.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+        }
+    }
+    command
+}
+
 /// Handle job failure by running the job's `error_command` script if configured
 async fn run_error_handler(job: &Job, exit_code: i32) -> Result<()> {
     let Some(on_error_script) = &job.config.on_error else {
         return Ok(());
     };
-    let mut command = Command::new(&job.config.shell);
+    let mut command = shell_command(&job.config.shell, on_error_script);
     command
-        .args(["-c", on_error_script])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .env("CHRON_JOB", &job.name)
@@ -158,9 +199,8 @@ async fn spawn_command(job: &Job, run_id: u32) -> Result<RunningProcess> {
         .into_std()
         .await;
 
-    let mut command = Command::new(&job.config.shell);
+    let mut command = shell_command(job.shell(), &job.definition.command);
     command
-        .args(["-c", &job.definition.command])
         .stdin(Stdio::null())
         .stdout(log_file.try_clone().context("Failed to clone log file")?)
         .stderr(log_file)
@@ -185,4 +225,22 @@ async fn spawn_command(job: &Job, run_id: u32) -> Result<RunningProcess> {
         group_guard: GroupGuard::new(Pid::from_raw(i32::try_from(pid)?)),
         child,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_shell_kind() {
+        assert_eq!(shell_kind("cmd.exe"), ShellKind::Cmd);
+        assert_eq!(shell_kind(r"C:\Windows\System32\CMD.EXE"), ShellKind::Cmd);
+        assert_eq!(shell_kind("powershell"), ShellKind::PowerShell);
+        assert_eq!(shell_kind("/usr/local/bin/pwsh"), ShellKind::PowerShell);
+        assert_eq!(shell_kind("/bin/sh"), ShellKind::Posix);
+        assert_eq!(
+            shell_kind(r"C:\Program Files\Git\bin\bash.exe"),
+            ShellKind::Posix
+        );
+    }
 }

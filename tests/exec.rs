@@ -89,7 +89,6 @@ fn chronfile(command: &str, on_error: Option<&str>) -> String {
     let on_error = on_error.map_or_else(String::new, |script| format!("onError = '{script}'\n"));
     format!(
         "[config]
-shell = 'sh'
 {on_error}
 [jobs.job]
 schedule = '0 0 0 1 1 *'

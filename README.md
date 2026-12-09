@@ -55,6 +55,16 @@ Commenting out the job achieves the same effect
 # command = "./start-server.sh"
 ```
 
+### `shell`
+
+`shell` is an optional string that sets the shell that runs this job's command. If omitted, the job uses [`config.shell`](#configshell), which defaults to `/bin/sh`.
+
+```toml
+[jobs.backup]
+command = "./backup.sh"
+shell = "/bin/bash"
+```
+
 ### `retry`
 
 chron can rerun jobs that fail with a non-zero exit code.
@@ -88,11 +98,11 @@ At the top level of the chronfile, you can define configuration for the entire `
 
 #### `config.shell`
 
-`shell` is a string that specifies which shell to use when executing all commands in the chronfile. When the `shell` command is run, `chron` passes `-c` as the first argument and the job's command as the second argument. `shell` defaults to the contents of the `$SHELL` environment variable on Unix and `Invoke-Expression` on Windows. If you want to run just one command in a different shell, just put the shell in the job's command itself like this: `command = 'fish -c "my_fish_function"`.
+`shell` is a string that specifies which shell to use when executing all commands in the chronfile. If you want to run just one job in a different shell, set that job's [`shell`](#shell) field.
 
 #### `config.onError`
 
-`onError` is an optional string that specifies an error handler when any job fails (exits with a non-zero status code). The script will be executed using the configured shell, if any. It is also executed in the job's working directory, if configured.
+`onError` is an optional string that specifies an error handler when any job fails (exits with a non-zero status code). The script will be executed using `config.shell`, even if the failed job set its own `shell`. It is also executed in the job's working directory, if configured.
 
 Information about the current run is passed to the `onError` error handler through environment variables:
 

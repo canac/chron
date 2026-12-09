@@ -240,7 +240,7 @@ impl<R: Runner> JobTask<R> {
         info!(
             "{name}: running \"{}\" with shell \"{}\"{}",
             job.definition.command,
-            job.config.shell,
+            job.shell(),
             job.definition
                 .working_dir
                 .as_ref()
@@ -510,6 +510,7 @@ mod tests {
                     schedule: schedule.map(str::to_owned),
                     command: "fake".to_owned(),
                     working_dir: None,
+                    shell: None,
                     retry,
                 },
                 config: Arc::new(Config {

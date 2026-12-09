@@ -33,6 +33,16 @@ pub struct Job {
     pub log_dir: PathBuf,
 }
 
+impl Job {
+    /// The shell that runs the job's command: the job's own, else the chronfile config's
+    pub fn shell(&self) -> &str {
+        self.definition
+            .shell
+            .as_deref()
+            .unwrap_or(&self.config.shell)
+    }
+}
+
 pub struct Task {
     pub job: Arc<Job>,
     inbox: mpsc::Sender<Command>,
@@ -216,5 +226,39 @@ impl ChronService {
     /// Calculate the log file directory for a job
     fn calculate_log_dir(&self, name: &str) -> PathBuf {
         self.log_dir.join(name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chronfile::RetryConfig;
+
+    fn job(shell: Option<&str>) -> Job {
+        Job {
+            name: "job".to_owned(),
+            definition: JobDefinition {
+                schedule: None,
+                command: "echo".to_owned(),
+                working_dir: None,
+                shell: shell.map(str::to_owned),
+                retry: RetryConfig::default(),
+            },
+            config: Arc::new(Config {
+                shell: "/bin/sh".to_owned(),
+                on_error: None,
+            }),
+            log_dir: PathBuf::new(),
+        }
+    }
+
+    #[test]
+    fn test_shell_defaults_to_config() {
+        assert_eq!(job(None).shell(), "/bin/sh");
+    }
+
+    #[test]
+    fn test_shell_job_override() {
+        assert_eq!(job(Some("/bin/bash")).shell(), "/bin/bash");
     }
 }

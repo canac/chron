@@ -10,6 +10,7 @@ pub(super) struct RawJobDefinition {
     pub schedule: Option<String>,
     pub command: String,
     pub working_dir: Option<PathBuf>,
+    pub shell: Option<String>,
     #[serde(default)]
     pub disabled: bool,
     #[serde(default)]
@@ -21,6 +22,7 @@ pub struct JobDefinition {
     pub schedule: Option<String>,
     pub command: String,
     pub working_dir: Option<PathBuf>,
+    pub shell: Option<String>,
     pub retry: RetryConfig,
 }
 
@@ -30,6 +32,7 @@ impl JobDefinition {
             schedule: raw.schedule,
             command: raw.command,
             working_dir: raw.working_dir.map(|path| expand_tilde(&path, env)),
+            shell: raw.shell,
             retry: raw.retry,
         }
     }
@@ -109,6 +112,19 @@ mod tests {
     fn test_working_dir() -> Result<()> {
         let job = parse_job("command = 'echo'\nworkingDir = '~/project'")?;
         assert_eq!(job.working_dir, Some(PathBuf::from("/Users/user/project")));
+        Ok(())
+    }
+
+    #[test]
+    fn test_shell() -> Result<()> {
+        let job = parse_job("command = 'echo'\nshell = '/bin/bash'")?;
+        assert_eq!(job.shell.as_deref(), Some("/bin/bash"));
+        Ok(())
+    }
+
+    #[test]
+    fn test_shell_omitted() -> Result<()> {
+        assert_eq!(parse_job("command = 'echo'")?.shell, None);
         Ok(())
     }
 }

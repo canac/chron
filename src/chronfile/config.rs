@@ -1,5 +1,10 @@
 use serde::Deserialize;
 
+#[cfg(not(target_os = "windows"))]
+pub const DEFAULT_SHELL: &str = "/bin/sh";
+#[cfg(target_os = "windows")]
+pub const DEFAULT_SHELL: &str = "cmd.exe";
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RawConfig {
