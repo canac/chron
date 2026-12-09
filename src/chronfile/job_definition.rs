@@ -2,6 +2,7 @@ use super::RetryConfig;
 use super::expand_tilde::expand_tilde;
 use crate::chronfile::env::Env;
 use serde::Deserialize;
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 #[derive(Debug, Deserialize)]
@@ -15,6 +16,8 @@ pub(super) struct RawJobDefinition {
     pub disabled: bool,
     #[serde(default)]
     pub retry: RetryConfig,
+    #[serde(default)]
+    pub env: HashMap<String, String>,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -24,6 +27,7 @@ pub struct JobDefinition {
     pub working_dir: Option<PathBuf>,
     pub shell: Option<String>,
     pub retry: RetryConfig,
+    pub env: HashMap<String, String>,
 }
 
 impl JobDefinition {
@@ -34,6 +38,7 @@ impl JobDefinition {
             working_dir: raw.working_dir.map(|path| expand_tilde(&path, env)),
             shell: raw.shell,
             retry: raw.retry,
+            env: raw.env,
         }
     }
 }
@@ -126,5 +131,29 @@ mod tests {
     fn test_shell_omitted() -> Result<()> {
         assert_eq!(parse_job("command = 'echo'")?.shell, None);
         Ok(())
+    }
+    #[test]
+    fn test_env() -> Result<()> {
+        let job = parse_job("command = 'echo'\nenv = { FOO = 'foo', BAR = 'bar' }")?;
+        assert_eq!(
+            job.env,
+            HashMap::from([
+                ("FOO".to_owned(), "foo".to_owned()),
+                ("BAR".to_owned(), "bar".to_owned()),
+            ]),
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_env_omitted() -> Result<()> {
+        assert_eq!(parse_job("command = 'echo'")?.env, HashMap::new());
+        Ok(())
+    }
+
+    #[test]
+    fn test_env_non_string() {
+        let error = parse_job("command = 'echo'\nenv = { NO_COLOR = 1 }").unwrap_err();
+        assert!(error.to_string().contains("expected a string"), "{error}");
     }
 }

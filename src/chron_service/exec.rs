@@ -204,6 +204,7 @@ async fn spawn_command(job: &Job, run_id: u32) -> Result<RunningProcess> {
         .stdin(Stdio::null())
         .stdout(log_file.try_clone().context("Failed to clone log file")?)
         .stderr(log_file)
+        .envs(&job.definition.env)
         .kill_on_drop(true);
     // Its own process group lets kill reach the commands the shell starts
     #[cfg(unix)]

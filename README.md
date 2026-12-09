@@ -92,6 +92,17 @@ schedule = "0 0 * * * *"
 retry = { limit = 5, delay = "30s" }
 ```
 
+### `env`
+
+Set `env` to a table of environment variables to pass to the job's command. The `onError` handler does not receive them.
+
+```toml
+[jobs.online-backup]
+command = "./backup.sh"
+schedule = "0 0 * * * *"
+env = { BUCKET = "s3://my-bucket" }
+```
+
 ### `config`
 
 At the top level of the chronfile, you can define configuration for the entire `chron` instance.

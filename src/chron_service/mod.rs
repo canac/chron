@@ -243,6 +243,7 @@ mod tests {
                 working_dir: None,
                 shell: shell.map(str::to_owned),
                 retry: RetryConfig::default(),
+                env: HashMap::new(),
             },
             config: Arc::new(Config {
                 shell: "/bin/sh".to_owned(),

@@ -379,6 +379,7 @@ mod tests {
     use chrono::TimeZone;
     use cron::Schedule;
     use std::assert_matches;
+    use std::collections::HashMap;
     use std::future::{Future, ready};
     use std::str::FromStr;
     use std::sync::Mutex;
@@ -512,6 +513,7 @@ mod tests {
                     working_dir: None,
                     shell: None,
                     retry,
+                    env: HashMap::new(),
                 },
                 config: Arc::new(Config {
                     shell: "sh".to_owned(),
