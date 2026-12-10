@@ -4,6 +4,7 @@
 use nix::errno::Errno;
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::thread::sleep;
@@ -110,6 +111,28 @@ fn wait_for<T>(what: &str, mut poll: impl FnMut() -> Option<T>) -> T {
 
 fn wait_until(what: &str, mut poll: impl FnMut() -> bool) {
     wait_for(what, || poll().then_some(()));
+}
+
+#[test]
+fn test_reloads_after_each_rename_save() {
+    let host = Host::start("rename_save", &chronfile("true", None));
+    let chronfile_path = host.dir.join("Chronfile.toml");
+    let temp_path = host.dir.join("Chronfile.toml.tmp");
+    let mut contents = chronfile("true", None);
+
+    for job in ["job2", "job3"] {
+        write!(
+            contents,
+            "\n[jobs.{job}]\nschedule = '0 0 0 1 1 *'\ncommand = 'true'\n"
+        )
+        .unwrap();
+        std::fs::write(&temp_path, &contents).unwrap();
+        std::fs::rename(&temp_path, &chronfile_path).unwrap();
+
+        wait_until(&format!("host to serve {job}"), || {
+            host.cli(&["status", job]).status.success()
+        });
+    }
 }
 
 #[test]

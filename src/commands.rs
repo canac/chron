@@ -94,13 +94,22 @@ pub async fn run(chron_dir: PathBuf, args: RunArgs) -> Result<()> {
     chron.start(chronfile).await?;
     let chron_lock = Arc::new(RwLock::new(chron));
 
-    host_server.start(Arc::clone(&chron_lock)).await;
+    // Watch the directory since some editors save by replacing the file's inode
+    let resolved_path = std::fs::canonicalize(&chronfile_path)
+        .with_context(|| format!("Failed to resolve {}", chronfile_path.display()))?;
+    let watch_dir = resolved_path
+        .parent()
+        .context("Chronfile has no parent directory")?
+        .to_path_buf();
 
     let watcher_chron = Arc::clone(&chron_lock);
     let watch_path = chronfile_path.clone();
     let handle = Handle::current();
     let mut debouncer = new_debouncer(Duration::from_secs(1), move |res: DebounceEventResult| {
-        if res.is_err() {
+        let Ok(events) = res else {
+            return;
+        };
+        if !events.iter().any(|event| event.path == resolved_path) {
             return;
         }
 
@@ -122,8 +131,10 @@ pub async fn run(chron_dir: PathBuf, args: RunArgs) -> Result<()> {
     .context("Failed to create watcher debouncer")?;
     debouncer
         .watcher()
-        .watch(&chronfile_path, RecursiveMode::NonRecursive)
+        .watch(&watch_dir, RecursiveMode::NonRecursive)
         .context("Failed to start chronfile watcher")?;
+
+    host_server.start(Arc::clone(&chron_lock)).await;
 
     let (tx, rx) = channel();
     let mut signals = ShutdownSignals::new()?;
