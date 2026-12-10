@@ -16,12 +16,10 @@ use crate::chronfile::{Chronfile, Config, JobDefinition};
 use crate::database::{HostDatabase, JobConfig, TerminateResult, TriggerResult};
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::Utc;
-use cron::Schedule;
 use log::debug;
 use std::collections::{HashMap, hash_map::Entry};
 use std::mem::take;
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -174,11 +172,8 @@ impl ChronService {
             bail!("A job with the name {name} already exists")
         }
 
-        let scheduled_job = if let Some(schedule_str) = &definition.schedule {
+        let scheduled_job = if let Some(schedule) = definition.schedule.clone() {
             debug!("{name}: registering new scheduled job");
-            let schedule = Schedule::from_str(schedule_str).with_context(|| {
-                format!("Failed to parse schedule expression {schedule_str} in job {name}")
-            })?;
             // Resume the job scheduler from the saved resume time, which is the scheduled time of the last
             // successful (i.e. not retried) run
             let resume_time = self.db.get_resume_time(name.to_owned()).await?;

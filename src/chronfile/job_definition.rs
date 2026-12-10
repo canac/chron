@@ -1,9 +1,12 @@
 use super::RetryConfig;
 use super::expand_tilde::expand_tilde;
 use crate::chronfile::env::Env;
+use anyhow::{Context, Result};
+use cron::Schedule;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::str::FromStr;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -22,7 +25,7 @@ pub(super) struct RawJobDefinition {
 
 #[derive(Debug, Eq, PartialEq)]
 pub struct JobDefinition {
-    pub schedule: Option<String>,
+    pub schedule: Option<Schedule>,
     pub command: String,
     pub working_dir: Option<PathBuf>,
     pub shell: Option<String>,
@@ -31,15 +34,23 @@ pub struct JobDefinition {
 }
 
 impl JobDefinition {
-    pub(super) fn from_raw(raw: RawJobDefinition, env: &Env) -> Self {
-        Self {
-            schedule: raw.schedule,
+    pub(super) fn from_raw(name: &str, raw: RawJobDefinition, env: &Env) -> Result<Self> {
+        let schedule = raw
+            .schedule
+            .map(|schedule| {
+                Schedule::from_str(&schedule).with_context(|| {
+                    format!("Failed to parse schedule expression {schedule} in job {name}")
+                })
+            })
+            .transpose()?;
+        Ok(Self {
+            schedule,
             command: raw.command,
             working_dir: raw.working_dir.map(|path| expand_tilde(&path, env)),
             shell: raw.shell,
             retry: raw.retry,
             env: raw.env,
-        }
+        })
     }
 }
 
@@ -52,10 +63,7 @@ mod tests {
     use super::*;
 
     fn parse_job(input: &'static str) -> Result<JobDefinition> {
-        Ok(JobDefinition::from_raw(
-            toml::from_str(input)?,
-            &Env::mock(),
-        ))
+        JobDefinition::from_raw("job", toml::from_str(input)?, &Env::mock())
     }
 
     /// Parse a job and return its retry config

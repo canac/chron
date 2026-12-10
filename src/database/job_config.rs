@@ -16,7 +16,11 @@ impl JobConfig {
     pub fn from_job(job: impl AsRef<Job>) -> Self {
         let job = job.as_ref();
         Self {
-            schedule: job.definition.schedule.clone(),
+            schedule: job
+                .definition
+                .schedule
+                .as_ref()
+                .map(|schedule| schedule.source().to_owned()),
             command: job.definition.command.clone(),
             shell: job.shell().to_owned(),
             working_dir: job.definition.working_dir.clone(),

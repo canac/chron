@@ -41,7 +41,8 @@ impl Chronfile {
             .filter(|(_, job)| !job.disabled)
             .map(|(name, job)| {
                 validate_name(&name)?;
-                Ok((name, JobDefinition::from_raw(job, env)))
+                let definition = JobDefinition::from_raw(&name, job, env)?;
+                Ok((name, definition))
             })
             .collect::<Result<_>>()?;
 
@@ -86,6 +87,8 @@ fn validate_name(name: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cron::Schedule;
+    use std::path::PathBuf;
 
     fn load_chronfile(toml: &str) -> Result<Chronfile> {
         Chronfile::from_raw(toml::from_str(toml)?, &Env::mock())
@@ -116,7 +119,10 @@ command = 'echo'",
         assert_eq!(job.working_dir, Some(PathBuf::from("/directory")));
 
         let job = jobs.get("scheduled").unwrap();
-        assert_eq!(job.schedule, Some("* * * * * *".to_owned()));
+        assert_eq!(
+            job.schedule.as_ref().map(Schedule::source),
+            Some("* * * * * *")
+        );
         assert_eq!(job.command, "echo");
         assert_eq!(job.working_dir, None);
         Ok(())
@@ -160,6 +166,20 @@ command = 'echo'",
         )
         .unwrap_err();
         assert_eq!(error.to_string(), "Invalid job name invalid--name");
+    }
+
+    #[test]
+    fn test_invalid_schedule() {
+        let error = load_chronfile(
+            "[jobs.scheduled]
+schedule = 'invalid'
+command = 'echo'",
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Failed to parse schedule expression invalid in job scheduled"
+        );
     }
 
     #[test]

@@ -500,6 +500,7 @@ mod tests {
             retry: RetryConfig,
             resume_at: DateTime<Utc>,
         ) -> Self {
+            let schedule = schedule.map(|schedule| Schedule::from_str(schedule).unwrap());
             let db = Arc::new(HostDatabase::open_in_memory().await.unwrap());
             db.create_jobs(vec![NAME.to_owned()]).await.unwrap();
             db.set_resume_time(NAME.to_owned(), &resume_at)
@@ -508,7 +509,7 @@ mod tests {
             let job = Arc::new(Job {
                 name: NAME.to_owned(),
                 definition: JobDefinition {
-                    schedule: schedule.map(str::to_owned),
+                    schedule: schedule.clone(),
                     command: "fake".to_owned(),
                     working_dir: None,
                     shell: None,
@@ -521,9 +522,7 @@ mod tests {
                 }),
                 log_dir: std::env::temp_dir(),
             });
-            let scheduled_job = schedule.map(|schedule| {
-                ScheduledJob::new(Schedule::from_str(schedule).unwrap(), resume_at)
-            });
+            let scheduled_job = schedule.map(|schedule| ScheduledJob::new(schedule, resume_at));
             let clock = Clock::manual(start_time());
             let (spawned_tx, spawned) = mpsc::unbounded_channel();
             let (error_handlers_tx, error_handlers) = mpsc::unbounded_channel();
