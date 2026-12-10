@@ -1,5 +1,6 @@
 use super::db::Database;
 use super::job_config::JobConfig;
+#[cfg(test)]
 use super::models::Run;
 use crate::chronfile::RetryLimit;
 use anyhow::Result;
@@ -39,7 +40,7 @@ impl HostDatabase {
         scheduled_at: NaiveDateTime,
         attempt: usize,
         retry_limit: RetryLimit,
-    ) -> Result<Run> {
+    ) -> Result<u32> {
         let max_attempts = match retry_limit {
             RetryLimit::Unlimited => None,
             RetryLimit::Limited(limit) => Some(limit),

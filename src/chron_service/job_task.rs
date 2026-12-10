@@ -257,7 +257,7 @@ impl<R: Runner> JobTask<R> {
             )
             .await
         {
-            Ok(run) => run.id,
+            Ok(run_id) => run_id,
             Err(err) => {
                 self.log_error(&err);
                 self.end_failed_chain(chain).await;
@@ -625,7 +625,12 @@ mod tests {
     }
 
     fn states(runs: &[Run]) -> Vec<&str> {
-        runs.iter().map(Run::state).collect()
+        runs.iter()
+            .map(|run| match run.status {
+                RunStatus::Running { .. } => "running",
+                RunStatus::Completed { .. } | RunStatus::Terminated => "completed",
+            })
+            .collect()
     }
 
     fn no_retry() -> RetryConfig {
@@ -649,10 +654,7 @@ mod tests {
 
         let runs = harness.runs().await;
         assert_eq!(states(&runs), ["completed"]);
-        assert_matches!(
-            runs[0].status().unwrap(),
-            RunStatus::Completed { status_code: 3, .. }
-        );
+        assert_matches!(runs[0].status, RunStatus::Completed { status_code: 3, .. });
         let exit_code = timeout(TIMEOUT, harness.error_handlers.recv()).await;
         assert_eq!(exit_code.unwrap(), Some(3));
 
@@ -692,7 +694,7 @@ mod tests {
             panic!("expected a run to start");
         };
         let runs = harness.runs().await;
-        assert_eq!(runs[0].status().unwrap(), RunStatus::Terminated);
+        assert_eq!(runs[0].status, RunStatus::Terminated);
         assert_eq!(runs[1].id, run_id);
         assert_eq!(runs[1].attempt, 0);
 
@@ -741,7 +743,7 @@ mod tests {
         );
         let runs = harness.runs().await;
         assert_eq!(states(&runs), ["completed"]);
-        assert_eq!(runs[0].status().unwrap(), RunStatus::Terminated);
+        assert_eq!(runs[0].status, RunStatus::Terminated);
 
         assert_matches!(harness.terminate().await, TerminateResult::NotRunning);
 
@@ -778,8 +780,7 @@ mod tests {
         let process = harness.spawned();
         let runs = harness.runs().await;
         let run = runs.iter().find(|run| run.id == run_id).unwrap();
-        assert_eq!(run.state(), "running");
-        assert_eq!(run.pid(), Some(process.pid));
+        assert_eq!(run.status, RunStatus::Running { pid: process.pid });
 
         harness.shutdown().await;
     }
@@ -800,7 +801,7 @@ mod tests {
 
         let runs = harness.runs().await;
         assert_eq!(states(&runs), ["completed"]);
-        assert_eq!(runs[0].status().unwrap(), RunStatus::Terminated);
+        assert_eq!(runs[0].status, RunStatus::Terminated);
         assert_matches!(harness.trigger().await, TriggerResult::Started { .. });
         harness.shutdown().await;
     }
@@ -815,10 +816,7 @@ mod tests {
         harness.terminate().await;
 
         let runs = harness.shutdown().await;
-        assert_matches!(
-            runs[0].status().unwrap(),
-            RunStatus::Completed { status_code: 0, .. }
-        );
+        assert_matches!(runs[0].status, RunStatus::Completed { status_code: 0, .. });
     }
 
     #[tokio::test]
@@ -835,10 +833,7 @@ mod tests {
         let _second = harness.spawned();
         let runs = harness.runs().await;
         assert_eq!(states(&runs), ["completed", "running"]);
-        assert_matches!(
-            runs[0].status().unwrap(),
-            RunStatus::Completed { status_code: 0, .. }
-        );
+        assert_matches!(runs[0].status, RunStatus::Completed { status_code: 0, .. });
         harness.shutdown().await;
     }
 
@@ -855,7 +850,7 @@ mod tests {
 
         let (runs, resume_time) = harness.shutdown_with_resume_time().await;
         assert_eq!(states(&runs), ["completed"]);
-        assert_eq!(runs[0].status().unwrap(), RunStatus::Terminated);
+        assert_eq!(runs[0].status, RunStatus::Terminated);
         assert_eq!(resume_time, start_time() + Duration::from_hours(1));
     }
 }

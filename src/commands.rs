@@ -271,7 +271,7 @@ async fn render_runs(db: &ClientDatabase, name: &str) -> Result<String> {
     let rows = runs
         .iter()
         .map(|run| {
-            let status = match run.status()? {
+            let status = match run.status {
                 RunStatus::Running { pid } => format!("{} (pid {pid})", "running".green()),
                 RunStatus::Completed { status_code: 0, .. } => "0".green().to_string(),
                 RunStatus::Completed { status_code, .. } => {
@@ -282,13 +282,13 @@ async fn render_runs(db: &ClientDatabase, name: &str) -> Result<String> {
             let execution_time = run
                 .execution_time()
                 .map_or_default(|duration| format::duration(&duration));
-            Ok((
+            (
                 format::relative_date(&run.started_at()),
                 execution_time,
                 status,
-            ))
+            )
         })
-        .collect::<Result<Vec<_>>>()?;
+        .collect::<Vec<_>>();
 
     let time_width = rows
         .iter()

@@ -89,16 +89,15 @@ async fn job_handler(name: Path<String>, data: AppData) -> Result<impl Responder
         .into_iter()
         .map(|run| {
             let started_at = Local.from_utc_datetime(&run.started_at);
-            Ok(RunInfo {
+            RunInfo {
                 timestamp: started_at,
                 late: started_at.signed_duration_since(Local.from_utc_datetime(&run.scheduled_at)),
-                status: run.status()?,
+                status: run.status,
                 log_file: job.config.log_dir.join(format!("{}.log", run.id)),
                 run,
-            })
+            }
         })
-        .collect::<anyhow::Result<_>>()
-        .map_err(|_| HttpError::from_status_code(StatusCode::INTERNAL_SERVER_ERROR))?;
+        .collect();
 
     let template = JobTemplate { job, runs };
     Ok(HttpResponse::Ok()

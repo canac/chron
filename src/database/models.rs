@@ -1,5 +1,6 @@
 use super::JobConfig;
-use anyhow::{Context, anyhow, bail};
+use anyhow::Context;
+use async_sqlite::rusqlite::types::FromSqlError;
 use async_sqlite::rusqlite::{Result, Row};
 use chrono::{DateTime, Duration, Local, NaiveDateTime, TimeZone, Utc};
 
@@ -64,6 +65,7 @@ impl TryFrom<RawJob> for Job {
     }
 }
 
+#[derive(Clone, Copy)]
 #[cfg_attr(test, derive(Debug, Eq, PartialEq))]
 pub enum RunStatus {
     Running {
@@ -83,61 +85,41 @@ pub struct Run {
     pub started_at: NaiveDateTime,
     pub attempt: usize,
     pub max_attempts: Option<usize>,
-
-    state: String,
-    status_code: Option<i32>,
-    ended_at: Option<NaiveDateTime>,
-    pid: Option<u32>,
+    pub status: RunStatus,
 }
 
 impl Run {
     /// Create a Run model from a database row
+    /// Fails if the run is still starting
     pub fn from_row(row: &Row) -> Result<Self> {
-        Ok(Self {
-            id: row.get("id")?,
-            scheduled_at: row.get("scheduled_at")?,
-            started_at: row.get("started_at")?,
-            ended_at: row.get("ended_at")?,
-            status_code: row.get("status_code")?,
-            attempt: Self::cast_isize(row.get("attempt")?),
-            max_attempts: row
-                .get::<_, Option<_>>("max_attempts")?
-                .map(Self::cast_isize),
-            state: row.get("state")?,
-            pid: row.get("pid")?,
-        })
-    }
-
-    /// Return the run's status
-    pub fn status(&self) -> anyhow::Result<RunStatus> {
-        Ok(match self.state.as_str() {
-            "waiting" => bail!("Run is not running"),
+        let status = match row.get_ref("state")?.as_str()? {
             "running" => RunStatus::Running {
-                pid: self
-                    .pid
-                    .ok_or_else(|| anyhow!("Run is running but has no pid"))?,
+                pid: row.get("pid")?,
             },
-            "completed" => match (self.status_code, self.ended_at) {
+            "completed" => match (row.get("status_code")?, row.get("ended_at")?) {
                 (Some(status_code), Some(ended_at)) => RunStatus::Completed {
                     status_code,
                     ended_at,
                 },
                 _ => RunStatus::Terminated,
             },
-            _ => bail!("Run is in an unknown state: {}", self.state),
+            state => {
+                return Err(FromSqlError::Other(
+                    format!("Run is in an unexpected state: {state}").into(),
+                )
+                .into());
+            }
+        };
+        Ok(Self {
+            id: row.get("id")?,
+            scheduled_at: row.get("scheduled_at")?,
+            started_at: row.get("started_at")?,
+            attempt: Self::cast_isize(row.get("attempt")?),
+            max_attempts: row
+                .get::<_, Option<_>>("max_attempts")?
+                .map(Self::cast_isize),
+            status,
         })
-    }
-
-    /// Return the run's raw state column
-    #[cfg(test)]
-    pub fn state(&self) -> &str {
-        &self.state
-    }
-
-    /// Return the run's process id
-    #[cfg(test)]
-    pub const fn pid(&self) -> Option<u32> {
-        self.pid
     }
 
     /// Return the run's start time
@@ -147,7 +129,7 @@ impl Run {
 
     /// Return the run's current elapsed execution time
     pub fn execution_time(&self) -> Option<Duration> {
-        let ended_at = match self.status().ok()? {
+        let ended_at = match self.status {
             RunStatus::Running { .. } => Local::now(),
             RunStatus::Completed { ended_at, .. } => Local.from_utc_datetime(&ended_at),
             RunStatus::Terminated => return None,

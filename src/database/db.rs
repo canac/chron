@@ -34,7 +34,7 @@ impl Database {
         Ok(db)
     }
 
-    /// Read every run of a job, including starting runs, oldest first
+    /// Read every run of a job, oldest first
     #[cfg(test)]
     pub async fn get_all_runs(&self, name: String) -> Result<Vec<Run>> {
         Ok(self
@@ -127,21 +127,21 @@ SET state = 'completed';",
         scheduled_at: NaiveDateTime,
         attempt: usize,
         max_attempts: Option<usize>,
-    ) -> Result<Run> {
+    ) -> Result<u32> {
         self.client
             .conn(move |conn| {
                 conn.query_row(
                     "
 INSERT INTO run (job_name, scheduled_at, attempt, max_attempts)
 VALUES (?1, ?2, ?3, ?4)
-RETURNING *",
+RETURNING id",
                     (
                         name.clone(),
                         scheduled_at,
                         Self::cast_usize(attempt),
                         max_attempts.map(Self::cast_usize),
                     ),
-                    Run::from_row,
+                    |row| row.get("id"),
                 )
             })
             .await
@@ -231,16 +231,15 @@ LIMIT ?2",
                     "
 SELECT *
 FROM run
-WHERE id = ?1",
+WHERE id = ?1 AND state != 'starting'",
                     (run_id,),
                     Run::from_row,
                 )
                 .optional()
             })
             .await
-            .context("Failed to get run status from the database")?
-            .map(|run| run.status().context("Failed to parse run status"))
-            .transpose()
+            .context("Failed to get run status from the database")
+            .map(|run| run.map(|run| run.status))
     }
 
     /// Read the resume time of a job, setting it to the current time if it isn't set
@@ -457,8 +456,7 @@ mod tests {
         let id = db
             .insert_run(name, Utc::now().naive_utc(), 0, None)
             .await
-            .unwrap()
-            .id;
+            .unwrap();
         db.set_run_pid(id, 0).await.unwrap();
         id
     }
@@ -472,7 +470,7 @@ mod tests {
 
         let runs = db.get_last_runs(name, 1).await.unwrap();
         let run = runs.first().unwrap();
-        assert_eq!(run.status().unwrap(), RunStatus::Running { pid: 0 });
+        assert_eq!(run.status, RunStatus::Running { pid: 0 });
     }
 
     #[test]
@@ -512,10 +510,7 @@ mod tests {
 
         let runs = db.get_last_runs(name, 1).await.unwrap();
         let run = runs.first().unwrap();
-        assert_matches!(
-            run.status().unwrap(),
-            RunStatus::Completed { status_code: 0, .. }
-        );
+        assert_matches!(run.status, RunStatus::Completed { status_code: 0, .. });
 
         assert_eq!(
             db.get_active_jobs().await.unwrap().first().unwrap().status,
@@ -531,8 +526,7 @@ mod tests {
         let run_id = db
             .insert_run(name.clone(), Utc::now().naive_utc(), 2, Some(3))
             .await
-            .unwrap()
-            .id;
+            .unwrap();
 
         // The run is in the starting state and is ignored
         assert_eq!(db.get_last_runs(name.clone(), 1).await.unwrap().len(), 0);
@@ -546,7 +540,7 @@ mod tests {
         assert_eq!(run.id, 1);
         assert_eq!(run.attempt, 2);
         assert_eq!(run.max_attempts, Some(3));
-        assert_eq!(run.status().unwrap(), RunStatus::Running { pid: 0 });
+        assert_eq!(run.status, RunStatus::Running { pid: 0 });
 
         db.complete_run(name.clone(), run_id, Some(0), None)
             .await
@@ -554,8 +548,7 @@ mod tests {
         let run_id = db
             .insert_run(name.clone(), Utc::now().naive_utc(), 1, Some(3))
             .await
-            .unwrap()
-            .id;
+            .unwrap();
         db.set_run_pid(run_id, 1).await.unwrap();
         let runs = db.get_last_runs(name.clone(), 2).await.unwrap();
         assert_eq!(runs.len(), 2);
@@ -563,18 +556,15 @@ mod tests {
         assert_eq!(runs[0].id, 2);
         assert_eq!(runs[1].id, 1);
         // The newly-inserted run is the current run and the old insert run is not the current
-        assert_eq!(runs[0].status().unwrap(), RunStatus::Running { pid: 1 });
-        assert_matches!(
-            runs[1].status().unwrap(),
-            RunStatus::Completed { status_code: 0, .. }
-        );
+        assert_eq!(runs[0].status, RunStatus::Running { pid: 1 });
+        assert_matches!(runs[1].status, RunStatus::Completed { status_code: 0, .. });
 
         db.complete_run(name.clone(), run_id, None, None)
             .await
             .unwrap();
         let runs = db.get_last_runs(name, 1).await.unwrap();
         let run = runs.first().unwrap();
-        assert_eq!(run.status().unwrap(), RunStatus::Terminated);
+        assert_eq!(run.status, RunStatus::Terminated);
     }
 
     #[test]
@@ -587,7 +577,7 @@ mod tests {
         db.init().await.unwrap();
 
         let runs = db.get_last_runs(name.clone(), 1).await.unwrap();
-        assert_eq!(runs[0].status().unwrap(), RunStatus::Terminated);
+        assert_eq!(runs[0].status, RunStatus::Terminated);
     }
 
     #[test]
@@ -804,6 +794,18 @@ mod tests {
             db.get_run_status(run_id).await.unwrap().unwrap(),
             RunStatus::Running { pid: 0 },
         );
+    }
+
+    #[test]
+    async fn test_get_run_status_starting() {
+        let db = open_db().await;
+        let name = "job".to_owned();
+        db.create_jobs(vec![name.clone()]).await.unwrap();
+        let run_id = db
+            .insert_run(name, Utc::now().naive_utc(), 0, None)
+            .await
+            .unwrap();
+        assert_eq!(db.get_run_status(run_id).await.unwrap(), None);
     }
 
     #[test]
