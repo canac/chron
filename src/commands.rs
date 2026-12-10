@@ -3,7 +3,7 @@ use crate::chronfile::Chronfile;
 use crate::chronfile::env::Env;
 use crate::cli::{JobsArgs, KillArgs, LogsArgs, RunArgs, RunsArgs, StatusArgs, TriggerArgs};
 use crate::database::{
-    ClientDatabase, HostDatabase, HostServer, JobStatus, RunStatus, TerminateResult, TriggerResult,
+    ClientDatabase, HostDatabase, HostServer, JobStatus, KillResult, RunStatus, TriggerResult,
 };
 use crate::format;
 use crate::live;
@@ -272,7 +272,7 @@ async fn render_runs(db: &ClientDatabase, name: &str) -> Result<String> {
                 RunStatus::Completed { status_code, .. } => {
                     status_code.to_string().red().to_string()
                 }
-                RunStatus::Terminated => "terminated".yellow().to_string(),
+                RunStatus::Killed => "killed".yellow().to_string(),
             };
             let execution_time = run
                 .execution_time()
@@ -436,10 +436,10 @@ pub async fn trigger(mut db: ClientDatabase, args: TriggerArgs) -> Result<()> {
 /// Implementation for the `kill` CLI command
 pub async fn kill(mut db: ClientDatabase, args: KillArgs) -> Result<()> {
     let KillArgs { job } = args;
-    match db.terminate_job(&job).await? {
-        TerminateResult::Terminated { pid } => println!("Terminated process {pid}"),
-        TerminateResult::NotRunning => bail!("Job {job} is not running"),
-        TerminateResult::NotFound => bail!("Job {job} not found"),
+    match db.kill_job(&job).await? {
+        KillResult::Killed { pid } => println!("Killed process {pid}"),
+        KillResult::NotRunning => bail!("Job {job} is not running"),
+        KillResult::NotFound => bail!("Job {job} not found"),
     }
     Ok(())
 }

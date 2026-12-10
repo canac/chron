@@ -20,7 +20,7 @@ struct ServerHandle {
 }
 
 impl ServerHandle {
-    /// Terminate the host server
+    /// Stop the host server
     pub async fn stop(self) -> Result<()> {
         self.cancel_token.cancel();
         Ok(self.handle.await?)
@@ -120,11 +120,11 @@ impl HostServer {
                                 drop(chron_lock);
                                 Response::Trigger { result }
                             }
-                            Request::Terminate { name } => {
+                            Request::Kill { name } => {
                                 let chron_lock = chron.read().await;
-                                let result = chron_lock.terminate(&name).await;
+                                let result = chron_lock.kill(&name).await;
                                 drop(chron_lock);
-                                Response::Terminate { result }
+                                Response::Kill { result }
                             }
                         };
                         ipc::send(&mut conn, &res).await?;

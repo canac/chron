@@ -216,5 +216,5 @@ $ chron trigger --wait online-backup
 
 ```sh
 $ chron kill online-backup
-Terminated process 12345
+Killed process 12345
 ```

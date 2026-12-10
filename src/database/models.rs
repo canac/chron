@@ -75,7 +75,7 @@ pub enum RunStatus {
         status_code: i32,
         ended_at: NaiveDateTime,
     },
-    Terminated,
+    Killed,
 }
 
 #[cfg_attr(test, derive(Debug, Eq, PartialEq))]
@@ -105,7 +105,7 @@ impl Run {
                     status_code,
                     ended_at,
                 },
-                _ => RunStatus::Terminated,
+                _ => RunStatus::Killed,
             },
             state => {
                 return Err(FromSqlError::Other(
@@ -136,7 +136,7 @@ impl Run {
         let ended_at = match self.status {
             RunStatus::Running { .. } => Local::now(),
             RunStatus::Completed { ended_at, .. } => Local.from_utc_datetime(&ended_at),
-            RunStatus::Terminated => return None,
+            RunStatus::Killed => return None,
         };
         Some(ended_at.signed_duration_since(self.started_at()))
     }

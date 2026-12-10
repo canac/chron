@@ -8,7 +8,7 @@ const MAX_MESSAGE_LEN: usize = 64 * 1024;
 pub enum Request {
     Connect,
     Trigger { name: String },
-    Terminate { name: String },
+    Kill { name: String },
 }
 
 #[derive(SchemaRead, SchemaWrite)]
@@ -21,8 +21,8 @@ pub enum TriggerResult {
 
 #[derive(SchemaRead, SchemaWrite)]
 #[cfg_attr(test, derive(Debug))]
-pub enum TerminateResult {
-    Terminated { pid: u32 },
+pub enum KillResult {
+    Killed { pid: u32 },
     NotRunning,
     NotFound,
 }
@@ -31,7 +31,7 @@ pub enum TerminateResult {
 pub enum Response {
     Connect,
     Trigger { result: TriggerResult },
-    Terminate { result: TerminateResult },
+    Kill { result: KillResult },
 }
 
 /// Serialize a value and write it as a length-prefixed message

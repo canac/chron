@@ -184,7 +184,7 @@ fn test_kill_kills_process_group() {
     wait_until("grandchild to exit", || {
         kill(grandchild, None) == Err(Errno::ESRCH)
     });
-    wait_until("run to be terminated", || {
-        String::from_utf8_lossy(&host.cli(&["runs", "job"]).stdout).contains("terminated")
+    wait_until("run to be killed", || {
+        String::from_utf8_lossy(&host.cli(&["runs", "job"]).stdout).contains("killed")
     });
 }

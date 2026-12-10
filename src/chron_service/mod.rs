@@ -13,7 +13,7 @@ pub use self::exec::kill_all_groups;
 use self::job_task::{Command, JobTask};
 use self::scheduled_job::ScheduledJob;
 use crate::chronfile::{Chronfile, Config, JobDefinition};
-use crate::database::{HostDatabase, JobConfig, TerminateResult, TriggerResult};
+use crate::database::{HostDatabase, JobConfig, KillResult, TriggerResult};
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::Utc;
 use log::debug;
@@ -82,8 +82,8 @@ impl ChronService {
             new_jobs.insert(name, definition);
         }
 
-        // Terminate removed and changed jobs that weren't reused
-        self.terminate_jobs(existing_jobs).await?;
+        // Kill removed and changed jobs that weren't reused
+        self.kill_jobs(existing_jobs).await?;
 
         // Determine any newly added jobs and lock them in the database
         if !new_jobs.is_empty() {
@@ -109,19 +109,19 @@ impl ChronService {
     /// Stop the chron service and all running jobs, without consuming it
     pub async fn stop_in_place(&mut self) -> Result<()> {
         let jobs = take(&mut self.jobs);
-        self.terminate_jobs(jobs).await
+        self.kill_jobs(jobs).await
     }
 
-    /// Terminate a job's running process
-    pub async fn terminate(&self, name: &str) -> TerminateResult {
+    /// Kill a job's running process
+    pub async fn kill(&self, name: &str) -> KillResult {
         let Some(task) = self.jobs.get(name) else {
-            return TerminateResult::NotFound;
+            return KillResult::NotFound;
         };
         let (tx, rx) = oneshot::channel();
-        if task.inbox.send(Command::Terminate(tx)).await.is_err() {
-            return TerminateResult::NotRunning;
+        if task.inbox.send(Command::Kill(tx)).await.is_err() {
+            return KillResult::NotRunning;
         }
-        rx.await.unwrap_or(TerminateResult::NotRunning)
+        rx.await.unwrap_or(KillResult::NotRunning)
     }
 
     /// Trigger a one-off job run if it's not already running, or start a pending retry now
@@ -137,8 +137,8 @@ impl ChronService {
         rx.await.context("Run was canceled before it started")
     }
 
-    /// Terminate a collection of jobs and wait for all of their tasks complete
-    async fn terminate_jobs(&self, jobs: HashMap<String, Task>) -> Result<()> {
+    /// Kill a collection of jobs and wait for all of their tasks complete
+    async fn kill_jobs(&self, jobs: HashMap<String, Task>) -> Result<()> {
         if jobs.is_empty() {
             return Ok(());
         }
@@ -151,7 +151,7 @@ impl ChronService {
 
         // Wait for each of the tasks to complete
         for (name, handle) in handles {
-            debug!("{name}: waiting for job to terminate...");
+            debug!("{name}: waiting for job to exit...");
             if let Err(err) = handle.await
                 && err.is_panic()
             {
@@ -160,7 +160,7 @@ impl ChronService {
 
             self.db.uninitialize_job(name).await?;
         }
-        debug!("Finished waiting for all jobs to terminate");
+        debug!("Finished waiting for all jobs to exit");
 
         Ok(())
     }

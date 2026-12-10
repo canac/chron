@@ -45,15 +45,15 @@ impl ClientDatabase {
         Ok(result)
     }
 
-    /// Terminate a running job by name
-    pub async fn terminate_job(&mut self, name: &str) -> Result<ipc::TerminateResult> {
-        let req = Request::Terminate {
+    /// Kill a running job by name
+    pub async fn kill_job(&mut self, name: &str) -> Result<ipc::KillResult> {
+        let req = Request::Kill {
             name: name.to_owned(),
         };
         let stream = self.stream.get_mut();
         ipc::send(stream, &req).await?;
         let res = ipc::receive::<Response, _>(stream).await?;
-        let Response::Terminate { result } = res else {
+        let Response::Kill { result } = res else {
             bail!("Unexpected response")
         };
         Ok(result)

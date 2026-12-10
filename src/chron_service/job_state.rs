@@ -208,8 +208,8 @@ impl<P, Z: TimeZone> JobState<P, Z> {
             .map(|run| run.chain)
             .or_else(|| self.retry.take().map(|retry| retry.chain));
         match (replaced_chain.map(|chain| chain.initiator), &replaced_run) {
-            (Some(Initiator::Scheduled { .. }), _) => warn!("{name}: terminating existing run"),
-            (Some(_), Some(_)) => warn!("{name}: terminating triggered run"),
+            (Some(Initiator::Scheduled { .. }), _) => warn!("{name}: killing existing run"),
+            (Some(_), Some(_)) => warn!("{name}: killing triggered run"),
             _ => {}
         }
         let scheduled_time = elapsed_runs.oldest;
@@ -261,7 +261,7 @@ impl<P, Z: TimeZone> JobState<P, Z> {
 
     /// Kill the active run without retrying it, keeping any pending retry
     /// Returns the killed run's pid, or `None` if nothing is running.
-    pub fn on_terminate(&mut self) -> Option<(u32, Vec<Action<P>>)> {
+    pub fn on_kill(&mut self) -> Option<(u32, Vec<Action<P>>)> {
         let run = self.run.take()?;
         let pid = run.pid;
         let resume_time = run.chain.resume_time();
@@ -587,12 +587,12 @@ mod tests {
     }
 
     #[test]
-    fn test_terminate_saves_resume_time() {
+    fn test_kill_saves_resume_time() {
         let mut state = every_minute(retry(0));
         let chain = scheduled_chain(&mut state, 1);
 
-        let Some((pid, actions)) = state.on_terminate() else {
-            panic!("expected a run to terminate");
+        let Some((pid, actions)) = state.on_kill() else {
+            panic!("expected a run to be killed");
         };
 
         assert_eq!(pid, PID);
@@ -600,7 +600,7 @@ mod tests {
             actions.as_slice(),
             [Action::Kill { .. }, Action::SaveResumeTime(time)] if *time == chain.scheduled_time
         );
-        assert!(state.on_terminate().is_none());
+        assert!(state.on_kill().is_none());
     }
 
     #[test]

@@ -4,7 +4,7 @@ use super::job_state::{Action, ActiveRun, Chain, Exit, JobState, Trigger};
 use super::runner::{Process, Runner};
 use super::scheduled_job::ScheduledJob;
 use crate::chronfile::RetryLimit;
-use crate::database::{HostDatabase, TerminateResult, TriggerResult};
+use crate::database::{HostDatabase, KillResult, TriggerResult};
 use chrono::{DateTime, Utc};
 use log::{debug, info, warn};
 use std::future::pending;
@@ -18,7 +18,7 @@ pub enum Command {
     /// Start a run now, replying once its pid is recorded in the database
     Trigger(Sender<TriggerResult>),
     /// Kill the active run, replying once its completion is recorded in the database
-    Terminate(Sender<TerminateResult>),
+    Kill(Sender<KillResult>),
 }
 
 enum Event {
@@ -36,7 +36,7 @@ pub enum Handled {
     Startup,
     Exited,
     Trigger,
-    Terminate,
+    Kill,
     Tick,
     Retry,
 }
@@ -167,17 +167,17 @@ impl<R: Runner> JobTask<R> {
                     #[cfg(test)]
                     self.report(Handled::Trigger);
                 }
-                Event::Command(Command::Terminate(reply)) => {
-                    let result = match self.state.on_terminate() {
+                Event::Command(Command::Kill(reply)) => {
+                    let result = match self.state.on_kill() {
                         Some((pid, actions)) => {
                             self.apply(actions).await;
-                            TerminateResult::Terminated { pid }
+                            KillResult::Killed { pid }
                         }
-                        None => TerminateResult::NotRunning,
+                        None => KillResult::NotRunning,
                     };
                     let _ = reply.send(result);
                     #[cfg(test)]
-                    self.report(Handled::Terminate);
+                    self.report(Handled::Kill);
                 }
                 Event::Tick => {
                     let actions = self.state.on_tick(now);
@@ -308,7 +308,7 @@ impl<R: Runner> JobTask<R> {
             Ok(status_code) => status_code,
             Err(err) => {
                 self.log_error(&err.context(format!(
-                    "Failed to terminate command {}",
+                    "Failed to kill command {}",
                     self.job.definition.command
                 )));
                 None
@@ -579,8 +579,8 @@ mod tests {
             for _ in 0..10 {
                 tokio::task::yield_now().await;
             }
-            // Terminate also waits out any event the task is still handling, which `expect` would see first
-            assert_matches!(self.terminate().await, TerminateResult::NotRunning);
+            // Kill also waits out any event the task is still handling, which `expect` would see first
+            assert_matches!(self.kill().await, KillResult::NotRunning);
             self.assert_nothing_spawned();
         }
 
@@ -602,11 +602,11 @@ mod tests {
                 .expect("expected the trigger to get a reply")
         }
 
-        async fn terminate(&mut self) -> TerminateResult {
+        async fn kill(&mut self) -> KillResult {
             let (tx, rx) = oneshot::channel();
-            self.inbox.send(Command::Terminate(tx)).await.unwrap();
+            self.inbox.send(Command::Kill(tx)).await.unwrap();
             let result = rx.await.unwrap();
-            self.expect(&[Handled::Terminate]).await;
+            self.expect(&[Handled::Kill]).await;
             result
         }
 
@@ -627,7 +627,7 @@ mod tests {
         runs.iter()
             .map(|run| match run.status {
                 RunStatus::Running { .. } => "running",
-                RunStatus::Completed { .. } | RunStatus::Terminated => "completed",
+                RunStatus::Completed { .. } | RunStatus::Killed => "completed",
             })
             .collect()
     }
@@ -693,7 +693,7 @@ mod tests {
             panic!("expected a run to start");
         };
         let runs = harness.runs().await;
-        assert_eq!(runs[0].status, RunStatus::Terminated);
+        assert_eq!(runs[0].status, RunStatus::Killed);
         assert_eq!(runs[1].id, run_id);
         assert_eq!(runs[1].attempt, 0);
 
@@ -731,20 +731,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_terminate_records_run_before_replying() {
+    async fn test_kill_records_run_before_replying() {
         let mut harness = Harness::spawn(None, no_retry()).await;
         harness.expect(&[Startup]).await;
         let process = harness.spawned();
 
         assert_matches!(
-            harness.terminate().await,
-            TerminateResult::Terminated { pid } if pid == process.pid
+            harness.kill().await,
+            KillResult::Killed { pid } if pid == process.pid
         );
         let runs = harness.runs().await;
         assert_eq!(states(&runs), ["completed"]);
-        assert_eq!(runs[0].status, RunStatus::Terminated);
+        assert_eq!(runs[0].status, RunStatus::Killed);
 
-        assert_matches!(harness.terminate().await, TerminateResult::NotRunning);
+        assert_matches!(harness.kill().await, KillResult::NotRunning);
 
         harness.shutdown().await;
     }
@@ -771,7 +771,7 @@ mod tests {
         let mut harness = Harness::spawn(None, no_retry()).await;
         harness.expect(&[Startup]).await;
         let _first = harness.spawned();
-        harness.terminate().await;
+        harness.kill().await;
 
         let TriggerResult::Started { run_id } = harness.trigger().await else {
             panic!("expected a run to start");
@@ -794,13 +794,13 @@ mod tests {
         harness.runner.kills.fail.store(true, Ordering::SeqCst);
 
         assert_matches!(
-            harness.terminate().await,
-            TerminateResult::Terminated { pid } if pid == process.pid
+            harness.kill().await,
+            KillResult::Killed { pid } if pid == process.pid
         );
 
         let runs = harness.runs().await;
         assert_eq!(states(&runs), ["completed"]);
-        assert_eq!(runs[0].status, RunStatus::Terminated);
+        assert_eq!(runs[0].status, RunStatus::Killed);
         assert_matches!(harness.trigger().await, TriggerResult::Started { .. });
         harness.shutdown().await;
     }
@@ -812,7 +812,7 @@ mod tests {
         let _process = harness.spawned();
         *harness.runner.kills.code.lock().unwrap() = Some(0);
 
-        harness.terminate().await;
+        harness.kill().await;
 
         let runs = harness.shutdown().await;
         assert_matches!(runs[0].status, RunStatus::Completed { status_code: 0, .. });
@@ -849,7 +849,7 @@ mod tests {
 
         let (runs, resume_time) = harness.shutdown_with_resume_time().await;
         assert_eq!(states(&runs), ["completed"]);
-        assert_eq!(runs[0].status, RunStatus::Terminated);
+        assert_eq!(runs[0].status, RunStatus::Killed);
         assert_eq!(resume_time, start_time() + Duration::from_hours(1));
     }
 }

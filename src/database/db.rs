@@ -103,7 +103,7 @@ CREATE INDEX IF NOT EXISTS idx_run_state ON run (state);",
             .conn(|conn| {
                 // Data integrity: existing jobs start out as uninitialized and existing runs start out as completed on
                 // a new host
-                // This ensures that if the process crashed while jobs were running, they are considered terminated when
+                // This ensures that if the process crashed while jobs were running, they are considered killed when
                 // the database is opened again
                 conn.execute_batch(
                     "
@@ -203,7 +203,7 @@ WHERE id = ?2",
     }
 
     /// Read the last runs of a job
-    /// Data integrity: forcefully terminated runs will still appear as running until the job is created again
+    /// Data integrity: forcefully killed runs will still appear as running until the job is created again
     pub async fn get_last_runs(&self, name: String, count: usize) -> Result<Vec<Run>> {
         self.client
             .conn(move |conn| {
@@ -564,7 +564,7 @@ mod tests {
             .unwrap();
         let runs = db.get_last_runs(name, 1).await.unwrap();
         let run = runs.first().unwrap();
-        assert_eq!(run.status, RunStatus::Terminated);
+        assert_eq!(run.status, RunStatus::Killed);
     }
 
     #[test]
@@ -577,7 +577,7 @@ mod tests {
         db.init().await.unwrap();
 
         let runs = db.get_last_runs(name.clone(), 1).await.unwrap();
-        assert_eq!(runs[0].status, RunStatus::Terminated);
+        assert_eq!(runs[0].status, RunStatus::Killed);
     }
 
     #[test]
