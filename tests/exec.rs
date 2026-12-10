@@ -188,3 +188,24 @@ fn test_kill_kills_process_group() {
         String::from_utf8_lossy(&host.cli(&["runs", "job"]).stdout).contains("killed")
     });
 }
+
+#[test]
+fn test_kill_waits_out_grace_period() {
+    let ready = test_dir("kill_grace").join("ready");
+    let command = format!(
+        "trap \"\" TERM; touch {}; while true; do sleep 1; done",
+        ready.display()
+    );
+    let host = Host::start("kill_grace", &chronfile(&command, None));
+    assert!(host.cli(&["trigger", "job"]).status.success());
+    wait_until("trap to be set", || ready.exists());
+
+    let output = host.cli(&["kill", "job"]);
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&host.cli(&["runs", "job"]).stdout).contains("killed"));
+}

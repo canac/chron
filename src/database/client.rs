@@ -1,22 +1,35 @@
 use super::db::Database;
 use super::ipc::{self, Request, Response, TriggerResult};
 use super::models::{Job, Run, RunStatus};
+use crate::chron_service::KILL_GRACE;
 use crate::database::HostServer;
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use interprocess::local_socket::tokio::Stream;
 use std::path::PathBuf;
+use std::time::Duration;
 use tokio::sync::Mutex;
+use tokio::time::{error::Elapsed, timeout};
+
+/// How long to wait for the host to accept a connection or answer a request
+const HOST_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How long to wait for a job's task to answer, which can be busy killing a run
+const JOB_TIMEOUT: Duration = HOST_TIMEOUT.saturating_add(KILL_GRACE);
 
 pub struct ClientDatabase {
     db: Database,
-    stream: Mutex<Stream>,
+    /// None once a request fails, because a late response would be read as the next one's
+    stream: Mutex<Option<Stream>>,
 }
 
 impl ClientDatabase {
     /// Open the database as a read-only client
     /// The database will be able to read job information from an open `Host`.
     pub async fn open(chron_dir: PathBuf) -> Result<Self> {
-        let mut stream = HostServer::connect(&chron_dir).await?;
+        let stream = timeout(HOST_TIMEOUT, HostServer::connect(&chron_dir))
+            .await
+            .context("chron is not responding")??;
+        let mut stream = Some(stream);
         handshake(&mut stream).await?;
 
         let db = Database::new(&chron_dir).await?;
@@ -36,10 +49,7 @@ impl ClientDatabase {
         let req = Request::Trigger {
             name: name.to_owned(),
         };
-        let stream = self.stream.get_mut();
-        ipc::send(stream, &req).await?;
-        let res = ipc::receive::<Response, _>(stream).await?;
-        let Response::Trigger { result } = res else {
+        let Response::Trigger { result } = self.request(&req, JOB_TIMEOUT).await? else {
             bail!("Unexpected response")
         };
         Ok(result)
@@ -50,13 +60,14 @@ impl ClientDatabase {
         let req = Request::Kill {
             name: name.to_owned(),
         };
-        let stream = self.stream.get_mut();
-        ipc::send(stream, &req).await?;
-        let res = ipc::receive::<Response, _>(stream).await?;
-        let Response::Kill { result } = res else {
+        let Response::Kill { result } = self.request(&req, JOB_TIMEOUT).await? else {
             bail!("Unexpected response")
         };
         Ok(result)
+    }
+
+    async fn request(&mut self, req: &Request, limit: Duration) -> Result<Response> {
+        exchange(self.stream.get_mut(), req, limit).await
     }
 
     pub async fn get_last_runs(&self, name: String, count: usize) -> Result<Vec<Run>> {
@@ -76,13 +87,28 @@ impl ClientDatabase {
     }
 }
 
-async fn handshake(stream: &mut Stream) -> Result<()> {
-    let connected = async {
-        ipc::send(stream, &Request::Connect).await?;
+/// Send a request and wait up to `limit` for its response, dropping the connection if either fails
+async fn exchange(slot: &mut Option<Stream>, req: &Request, limit: Duration) -> Result<Response> {
+    let Some(stream) = slot else {
+        bail!("Lost connection to chron");
+    };
+    let result = timeout(limit, async {
+        ipc::send(stream, req).await?;
         ipc::receive::<Response, _>(stream).await
-    };
-    let Ok(Response::Connect) = connected.await else {
-        bail!("chron is not running");
-    };
-    Ok(())
+    })
+    .await
+    .context("chron is not responding")
+    .flatten();
+    if result.is_err() {
+        *slot = None;
+    }
+    result
+}
+
+async fn handshake(slot: &mut Option<Stream>) -> Result<()> {
+    match exchange(slot, &Request::Connect, HOST_TIMEOUT).await {
+        Ok(Response::Connect) => Ok(()),
+        Err(err) if err.is::<Elapsed>() => Err(err),
+        _ => bail!("chron is not running"),
+    }
 }

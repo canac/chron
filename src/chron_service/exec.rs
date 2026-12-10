@@ -11,7 +11,6 @@ use std::io;
 use std::process::Stdio;
 #[cfg(unix)]
 use std::sync::{Mutex, MutexGuard, PoisonError};
-#[cfg(unix)]
 use std::time::Duration;
 use tokio::fs::{OpenOptions, create_dir_all};
 use tokio::process::{Child, Command};
@@ -19,8 +18,7 @@ use tokio::process::{Child, Command};
 use tokio::time::{Instant, sleep, timeout_at};
 
 /// How long a killed process group has to exit after SIGTERM before it receives SIGKILL
-#[cfg(unix)]
-const KILL_GRACE: Duration = Duration::from_secs(5);
+pub const KILL_GRACE: Duration = Duration::from_secs(5);
 
 /// Runs jobs' commands with their shell, each in its own process group
 pub struct ShellRunner;

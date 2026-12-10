@@ -7,6 +7,7 @@ mod runner;
 mod scheduled_job;
 
 use self::clock::Clock;
+pub use self::exec::KILL_GRACE;
 use self::exec::ShellRunner;
 #[cfg(unix)]
 pub use self::exec::kill_all_groups;
