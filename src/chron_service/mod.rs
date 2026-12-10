@@ -65,11 +65,6 @@ impl ChronService {
         }
     }
 
-    /// Lookup a job by name
-    pub fn get_job(&self, name: &str) -> Option<&Arc<Job>> {
-        self.jobs.get(name).map(|task| &task.job)
-    }
-
     /// Start or restart chron service using the jobs defined in the provided chronfile
     pub async fn start(&mut self, chronfile: Chronfile) -> Result<()> {
         let mut existing_jobs = take(&mut self.jobs);

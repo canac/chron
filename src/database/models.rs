@@ -79,6 +79,10 @@ pub enum RunStatus {
 }
 
 #[cfg_attr(test, derive(Debug, Eq, PartialEq))]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "only tests read the retry fields")
+)]
 pub struct Run {
     pub id: u32,
     pub scheduled_at: NaiveDateTime,

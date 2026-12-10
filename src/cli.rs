@@ -3,10 +3,6 @@ use std::path::PathBuf;
 
 #[derive(Parser)]
 pub struct RunArgs {
-    /// HTTP server port
-    #[clap(short = 'p', long, env = "PORT")]
-    pub port: Option<u16>,
-
     /// Log fewer messages
     #[clap(short = 'q', long)]
     pub quiet: bool,

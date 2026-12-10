@@ -132,24 +132,6 @@ onError = 'echo "Job $CHRON_JOB ($CHRON_COMMAND) failed with exit code $CHRON_EX
 
 On startup `chron` will automatically check whether any jobs were scheduled to run since `chron` itself stopped running and run any that it finds. For example, suppose that you have your online backup configured to run every hour. If you shutdown your computer at 11:55am and then turn it back on at 12:05pm, `chron` will make up the 12pm execution on startup.
 
-## HTTP server
-
-`chron` can also start a basic HTTP server that lets you see the status of your commands.
-
-```sh
-$ chron run chronfile.toml --port=8000
-# ...
-Listening on port http://localhost:8000
-```
-
-You can also manually specify the port through the `PORT` environment variable.
-
-```sh
-$ PORT=8000 chron run chronfile.toml
-# ...
-Listening on port http://localhost:3000
-```
-
 ## Data Directory
 
 By default `chron` stores its state database and logs in a platform-specific directory. You can manually specify the data directory through the `--data-dir` flag or the `CHRON_DATA_DIR` environment variable. If you want to have two `chron` processes running simultaneously, they will need to have separate data directories to avoid conflicting.
@@ -165,16 +147,17 @@ You can view and manage a running `chron` process through the CLI.
 
 ### `jobs` Subcommand
 
-`chron jobs` will print a table of the registered jobs, their command, and their status. In a terminal, the output updates live until you press `q`. Pass `--no-live` flag to print it once and exit.
+`chron jobs` will print the registered jobs, their command, and their status. In a terminal, the output updates live until you press `q`. Pass `--no-live` flag to print it once and exit.
 
 ```sh
 $ chron jobs
-+---------------+-------------------+------------------------+
-| name          | command           | status                 |
-+---------------+-------------------+------------------------+
-| online-backup | ./backup.sh       | next run in 40 minutes |
-| webserver     | ./start-server.sh | running                |
-+---------------+-------------------+------------------------+
+online-backup
+./backup.sh
+next run in 40 minutes
+
+webserver
+./start-server.sh
+running
 ```
 
 ### `status` Subcommand
@@ -185,7 +168,7 @@ $ chron jobs
 $ chron status online-backup
 command: ./backup.sh
 schedule: 0 0 * * * *
-status: not running (next run at 2025-01-01 00:00:00 UTC)
+status: not running (next run in 40 minutes)
 ```
 
 ### `runs` Subcommand
@@ -194,15 +177,12 @@ status: not running (next run at 2025-01-01 00:00:00 UTC)
 
 ```sh
 $ chron runs online-backup
-+----------------+----------------+--------+
-| time           | execution time | status |
-+----------------+----------------+--------+
-| 20 minutes ago | 25 seconds     | 0      |
-| 1 hour ago     | 27 seconds     | 0      |
-| 2 hours ago    | 26 seconds     | 0      |
-| 3 hours ago    | 1 second       | 1      |
-| 4 hours ago    | 25 seconds     | 0      |
-+----------------+----------------+--------+
+time                   execution time     status
+20 minutes ago         25 seconds         0
+1 hour ago             27 seconds         0
+2 hours ago            26 seconds         0
+3 hours ago            1 second           1
+4 hours ago            25 seconds         0
 ```
 
 ### `logs` Subcommand

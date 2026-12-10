@@ -2,7 +2,6 @@ use super::attempt::Attempt;
 use super::scheduled_job::ScheduledJob;
 use crate::chronfile::RetryConfig;
 use chrono::{DateTime, Local, TimeZone, Utc};
-use chrono_humanize::{Accuracy, HumanTime, Tense};
 use log::{debug, warn};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -214,8 +213,7 @@ impl<P, Z: TimeZone> JobState<P, Z> {
             _ => {}
         }
         let scheduled_time = elapsed_runs.oldest;
-        let late =
-            HumanTime::from(scheduled_time - now).to_text_en(Accuracy::Precise, Tense::Present);
+        let late = crate::format::duration(&(now - scheduled_time));
         debug!("{name}: scheduled for {scheduled_time} ({late} late)");
 
         let mut actions = Vec::new();

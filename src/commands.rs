@@ -6,7 +6,6 @@ use crate::database::{
     ClientDatabase, HostDatabase, HostServer, JobStatus, RunStatus, TerminateResult, TriggerResult,
 };
 use crate::format;
-use crate::http;
 use crate::live;
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Local, Utc};
@@ -72,13 +71,11 @@ fn detach_from_terminal() {
 /// Implementation for the `run` CLI command
 pub async fn run(chron_dir: PathBuf, args: RunArgs) -> Result<()> {
     let RunArgs {
-        port,
         quiet,
         chronfile: chronfile_path,
     } = args;
 
     simple_logger::SimpleLogger::new()
-        .with_module_level("actix_server", LevelFilter::Off)
         .with_module_level("mio", LevelFilter::Off)
         .with_level(if quiet {
             LevelFilter::Warn
@@ -145,20 +142,7 @@ pub async fn run(chron_dir: PathBuf, args: RunArgs) -> Result<()> {
         exit(1);
     });
 
-    if let Some(port) = port {
-        // Start the HTTP server
-        let client_db = Arc::new(ClientDatabase::open(chron_dir).await?);
-        let server = http::create_server(&chron_lock, &client_db, port).await?;
-        let handle = server.handle();
-        tokio::spawn(async move {
-            let _ = rx.await;
-            info!("Stopping HTTP server");
-            handle.stop(true).await;
-        });
-        server.await?;
-    } else {
-        let _ = rx.await;
-    }
+    let _ = rx.await;
     drop(debouncer);
 
     host_server.close().await?;

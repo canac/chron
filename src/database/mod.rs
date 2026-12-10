@@ -12,4 +12,6 @@ pub use self::host_server::HostServer;
 pub use self::ipc::TerminateResult;
 pub use self::ipc::TriggerResult;
 pub use self::job_config::JobConfig;
-pub use self::models::{Job, JobStatus, Run, RunStatus};
+#[cfg(test)]
+pub use self::models::Run;
+pub use self::models::{JobStatus, RunStatus};

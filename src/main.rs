@@ -13,7 +13,6 @@ mod cli;
 mod commands;
 mod database;
 mod format;
-mod http;
 mod live;
 
 use crate::{cli::Cli, database::ClientDatabase};
@@ -24,7 +23,7 @@ use std::path::PathBuf;
 #[cfg(not(unix))]
 use tokio::fs::create_dir_all;
 
-#[actix_web::main]
+#[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
 
