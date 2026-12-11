@@ -11,8 +11,16 @@ use std::io;
 use std::process::Stdio;
 #[cfg(unix)]
 use std::sync::{Mutex, MutexGuard, PoisonError};
+#[cfg(unix)]
+use std::time::Duration;
 use tokio::fs::{OpenOptions, create_dir_all};
 use tokio::process::{Child, Command};
+#[cfg(unix)]
+use tokio::time::{Instant, sleep, timeout_at};
+
+/// How long a killed process group has to exit after SIGTERM before it receives SIGKILL
+#[cfg(unix)]
+const KILL_GRACE: Duration = Duration::from_secs(5);
 
 /// Runs jobs' commands with their shell, each in its own process group
 pub struct ShellRunner;
@@ -162,23 +170,57 @@ impl Process for RunningProcess {
     async fn kill(&mut self) -> Result<Option<i32>> {
         #[cfg(unix)]
         {
-            use nix::errno::Errno;
-
-            // ESRCH means the group already exited, and macOS gives EPERM when only an unreaped leader remains
-            match killpg(Pid::from_raw(i32::try_from(self.pid)?), Signal::SIGKILL) {
-                Ok(()) | Err(Errno::ESRCH | Errno::EPERM) => {}
-                Err(err) => return Err(err.into()),
-            }
+            self.kill_within(KILL_GRACE).await
         }
         #[cfg(not(unix))]
-        match self.child.kill().await {
-            Ok(()) => {}
-            // InvalidInput means the process already exited
-            Err(err) if err.kind() == io::ErrorKind::InvalidInput => {}
-            Err(err) => return Err(err.into()),
+        {
+            match self.child.kill().await {
+                Ok(()) => {}
+                // InvalidInput means the process already exited
+                Err(err) if err.kind() == io::ErrorKind::InvalidInput => {}
+                Err(err) => return Err(err.into()),
+            }
+            Ok(self.wait().await?)
         }
-        Ok(self.wait().await?)
     }
+}
+
+#[cfg(unix)]
+impl RunningProcess {
+    /// Send SIGTERM to the process group, then SIGKILL to whatever is left of it after `grace`
+    async fn kill_within(&mut self, grace: Duration) -> Result<Option<i32>> {
+        let pgid = Pid::from_raw(i32::try_from(self.pid)?);
+        let deadline = Instant::now() + grace;
+        signal_group(pgid, Signal::SIGTERM)?;
+        let status = timeout_at(deadline, self.wait()).await;
+        // The pgid cannot be reused while members remain, so it is safe to signal after reaping the leader
+        while status.is_ok() && group_exists(pgid) && Instant::now() < deadline {
+            sleep(Duration::from_millis(50)).await;
+        }
+        if status.is_err() || group_exists(pgid) {
+            signal_group(pgid, Signal::SIGKILL)?;
+        }
+        match status {
+            Ok(status) => Ok(status?),
+            Err(_) => Ok(self.wait().await?),
+        }
+    }
+}
+
+#[cfg(unix)]
+fn signal_group(pgid: Pid, signal: Signal) -> Result<()> {
+    use nix::errno::Errno;
+
+    // ESRCH means the group already exited, and macOS gives EPERM when only an unreaped leader remains
+    match killpg(pgid, signal) {
+        Ok(()) | Err(Errno::ESRCH | Errno::EPERM) => Ok(()),
+        Err(err) => Err(err.into()),
+    }
+}
+
+#[cfg(unix)]
+fn group_exists(pgid: Pid) -> bool {
+    killpg(pgid, None).is_ok()
 }
 
 /// Open the run's log file and spawn the job's command in its own process group
@@ -243,5 +285,85 @@ mod tests {
             shell_kind(r"C:\Program Files\Git\bin\bash.exe"),
             ShellKind::Posix
         );
+    }
+
+    #[cfg(unix)]
+    mod kill {
+        use super::*;
+        use nix::errno::Errno;
+        use std::time::Duration;
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        use tokio::time::{Instant, sleep};
+
+        /// Spawn a script in its own group and wait for it to print a line, once its traps are set
+        async fn spawn_ready(script: &str) -> (RunningProcess, String) {
+            let mut child = Command::new("sh")
+                .args(["-c", script])
+                .stdout(Stdio::piped())
+                .process_group(0)
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let mut line = String::new();
+            BufReader::new(child.stdout.take().unwrap())
+                .read_line(&mut line)
+                .await
+                .unwrap();
+            let pid = child.id().unwrap();
+            let group_guard = GroupGuard::new(Pid::from_raw(i32::try_from(pid).unwrap()));
+            let process = RunningProcess {
+                pid,
+                child,
+                group_guard,
+            };
+            (process, line.trim().to_owned())
+        }
+
+        #[tokio::test]
+        async fn test_kill_lets_process_handle_sigterm() {
+            let (mut process, _) =
+                spawn_ready("trap 'exit 3' TERM; sh -c 'echo; exec sleep 30' & wait").await;
+            let start = Instant::now();
+
+            assert_eq!(
+                process.kill_within(Duration::from_secs(5)).await.unwrap(),
+                Some(3)
+            );
+            assert!(start.elapsed() < Duration::from_secs(5));
+        }
+
+        #[tokio::test]
+        async fn test_kill_escalates_when_sigterm_ignored() {
+            let (mut process, _) = spawn_ready("trap '' TERM; echo; sleep 30").await;
+
+            assert_eq!(
+                process
+                    .kill_within(Duration::from_millis(200))
+                    .await
+                    .unwrap(),
+                None
+            );
+        }
+
+        #[tokio::test]
+        async fn test_kill_reaches_group_after_leader_exits() {
+            let (mut process, straggler) =
+                spawn_ready("sh -c 'trap \"\" TERM; echo $$; exec sleep 30' & wait").await;
+            let straggler = Pid::from_raw(straggler.parse().unwrap());
+
+            assert_eq!(
+                process
+                    .kill_within(Duration::from_millis(200))
+                    .await
+                    .unwrap(),
+                None
+            );
+            // The killed straggler lingers as a zombie until init reaps it
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while nix::sys::signal::kill(straggler, None) != Err(Errno::ESRCH) {
+                assert!(Instant::now() < deadline, "straggler survived");
+                sleep(Duration::from_millis(10)).await;
+            }
+        }
     }
 }

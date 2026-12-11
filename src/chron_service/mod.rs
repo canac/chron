@@ -143,11 +143,15 @@ impl ChronService {
             return Ok(());
         }
 
+        // Closing every inbox first lets the tasks' kill grace periods overlap
+        let handles = jobs
+            .into_iter()
+            .map(|(name, Task { handle, .. })| (name, handle))
+            .collect::<Vec<_>>();
+
         // Wait for each of the tasks to complete
-        for (name, Task { inbox, handle, .. }) in jobs {
+        for (name, handle) in handles {
             debug!("{name}: waiting for job to terminate...");
-            // Closing the inbox tells the task to kill its active run and exit
-            drop(inbox);
             if let Err(err) = handle.await
                 && err.is_panic()
             {

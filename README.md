@@ -212,7 +212,7 @@ $ chron trigger --wait online-backup
 
 ### `kill` Subcommand
 
-`chron kill [job]` will kill the job's running process, if it is running. The job will run again the next time that it is scheduled to.
+`chron kill [job]` will kill the job's running process, if it is running. The job's process group receives `SIGTERM` first, then `SIGKILL` if any of it is still running 5 seconds later. The job will run again the next time that it is scheduled to.
 
 ```sh
 $ chron kill online-backup
