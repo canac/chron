@@ -1,6 +1,6 @@
 use super::attempt::Attempt;
 use super::scheduled_job::ScheduledJob;
-use crate::chronfile::RetryConfig;
+use crate::chronfile::{DEFAULT_STARTUP_RETRY_DELAY, RetryConfig};
 use crate::database::NextRun;
 use chrono::{DateTime, Local, TimeZone, Utc};
 use log::{debug, warn};
@@ -152,7 +152,14 @@ impl<P, Z: TimeZone> JobState<P, Z> {
         }
         let chain = Chain {
             scheduled_time: now,
-            retry_config: self.retry_config,
+            retry_config: RetryConfig {
+                delay: Some(
+                    self.retry_config
+                        .delay
+                        .unwrap_or(DEFAULT_STARTUP_RETRY_DELAY),
+                ),
+                ..self.retry_config
+            },
             initiator: Initiator::Startup,
         };
         vec![Action::Start { chain, attempt: 0 }]
@@ -551,7 +558,19 @@ mod tests {
     }
 
     #[test]
-    fn test_default_retry_delay() {
+    fn test_default_startup_delay() {
+        let mut state = unscheduled(RetryConfig {
+            limit: RetryLimit::Limited(1),
+            delay: None,
+        });
+        let actions = state.on_startup(start_time());
+        let chain = start(&mut state, actions);
+
+        assert_eq!(chain.retry_config.delay, Some(Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn test_default_scheduled_delay() {
         let mut state = every_minute(RetryConfig {
             limit: RetryLimit::Limited(1),
             delay: None,

@@ -7,7 +7,7 @@ mod retry_config;
 pub use self::job_definition::JobDefinition;
 use self::job_definition::RawJobDefinition;
 pub use self::retry_config::{RetryConfig, RetryLimit};
-pub use crate::chronfile::config::Config;
+pub use crate::chronfile::config::{Config, DEFAULT_STARTUP_RETRY_DELAY};
 use crate::chronfile::{
     config::{DEFAULT_LOG_RETENTION, DEFAULT_SHELL, RawConfig},
     env::Env,

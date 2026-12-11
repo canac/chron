@@ -6,6 +6,7 @@ pub const DEFAULT_SHELL: &str = "/bin/sh";
 #[cfg(target_os = "windows")]
 pub const DEFAULT_SHELL: &str = "cmd.exe";
 
+pub const DEFAULT_STARTUP_RETRY_DELAY: Duration = Duration::from_secs(5);
 pub const DEFAULT_LOG_RETENTION: Duration = Duration::from_hours(90 * 24);
 
 #[derive(Debug, Default, Deserialize)]

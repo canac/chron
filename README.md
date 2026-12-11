@@ -71,11 +71,11 @@ chron can rerun jobs that fail with a non-zero exit code.
 
 #### `retry.limit`
 
-Set `retry.limit` to control how many times th job will be rerun when it fails. For example, if `retry.limit = 3`, the job will run at most 4 times: once for the initial run plus 3 reruns. Set the limit to `"unlimited"` to rerun it an unlimited number of times. `limit` defaults to 0 (i.e. no retries).
+Set `retry.limit` to control how many times the job will be rerun when it fails. For example, if `retry.limit = 3`, the job will run at most 4 times: once for the initial run plus 3 reruns. Set the limit to `"unlimited"` to rerun it an unlimited number of times. `limit` defaults to 0 (i.e. no retries).
 
 #### `retry.delay`
 
-Set `retry.delay` to control how long to wait after the job terminates before rerunning it. For example, if `retry.delay = "1m 30s"`, the job will be rerun after 90 seconds. If omitted, `delay` defaults to `"0s"` (i.e. rerun immediately) for startup jobs and one-sixth of the schedule period for scheduled jobs. For example, if the schedule is `"0 0 * * * *"` to run every hour, the `delay` would default to `10m` or 10 minutes.
+Set `retry.delay` to control how long to wait after the job terminates before rerunning it. For example, if `retry.delay = "1m 30s"`, the job will be rerun after 90 seconds. If omitted, `delay` defaults to `"5s"` for startup jobs and one-sixth of the schedule period for scheduled jobs. For example, if the schedule is `"0 0 * * * *"` to run every hour, the `delay` would default to `10m` or 10 minutes.
 
 #### Example
 
