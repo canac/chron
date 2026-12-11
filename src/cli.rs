@@ -91,7 +91,7 @@ pub enum Command {
     /// Print the logs of the job's most recent run
     Logs(LogsArgs),
 
-    /// Trigger a one-off run of a job
+    /// Trigger a run of a job
     Trigger(TriggerArgs),
 
     /// Kill the job's currently running process

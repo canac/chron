@@ -171,6 +171,23 @@ impl<P, Z: TimeZone> JobState<P, Z> {
         self.run = Some(run);
     }
 
+    /// The job's retry config, with the delay defaulting to one sixth of the schedule's period
+    /// or `DEFAULT_STARTUP_RETRY_DELAY` when there is no period
+    fn chain_retry_config(&self, now: DateTime<Utc>) -> RetryConfig {
+        let delay = self
+            .retry_config
+            .delay
+            .or_else(|| {
+                let period = self.scheduled_job.as_ref()?.get_current_period(&now).ok()?;
+                Some(period / 6)
+            })
+            .unwrap_or(DEFAULT_STARTUP_RETRY_DELAY);
+        RetryConfig {
+            delay: Some(delay),
+            ..self.retry_config
+        }
+    }
+
     /// Start the first run of a job without a schedule, or tick the schedule
     pub fn on_startup(&mut self, now: DateTime<Utc>) -> Vec<Action<P>> {
         if self.scheduled_job.is_some() {
@@ -178,14 +195,7 @@ impl<P, Z: TimeZone> JobState<P, Z> {
         }
         let chain = Chain {
             scheduled_time: now,
-            retry_config: RetryConfig {
-                delay: Some(
-                    self.retry_config
-                        .delay
-                        .unwrap_or(DEFAULT_STARTUP_RETRY_DELAY),
-                ),
-                ..self.retry_config
-            },
+            retry_config: self.chain_retry_config(now),
             initiator: Initiator::Startup,
         };
         vec![Action::Start { chain, attempt: 0 }]
@@ -267,20 +277,13 @@ impl<P, Z: TimeZone> JobState<P, Z> {
             return Vec::new();
         };
         let elapsed_runs = scheduled_job.tick(now);
-        // Retry delay defaults to one sixth of the job's period
-        let retry_delay = self
-            .retry_config
-            .delay
-            .unwrap_or_else(|| scheduled_job.get_current_period(&now).unwrap_or_default() / 6);
+        let retry_config = self.chain_retry_config(now);
         let Some(elapsed_runs) = elapsed_runs else {
             return Vec::new();
         };
         let chain = Chain {
             scheduled_time: elapsed_runs.oldest,
-            retry_config: RetryConfig {
-                delay: Some(retry_delay),
-                ..self.retry_config
-            },
+            retry_config,
             initiator: Initiator::Scheduled {
                 scheduled_at: elapsed_runs.newest,
             },
@@ -339,18 +342,23 @@ impl<P, Z: TimeZone> JobState<P, Z> {
         if let Some(run) = &self.run {
             return Trigger::Running { pid: run.pid };
         }
-        let (chain, attempt) = self.retry.take().map_or_else(
-            || {
-                let chain = Chain {
-                    scheduled_time: now,
-                    retry_config: RetryConfig::default(),
-                    initiator: Initiator::Triggered,
-                };
-                (chain, 0)
-            },
-            |retry| (retry.chain, retry.attempt),
-        );
-        Trigger::Start { chain, attempt }
+        if let Some(retry) = self.retry.take() {
+            return Trigger::Start {
+                chain: retry.chain,
+                attempt: retry.attempt,
+            };
+        }
+        let retry_config = if self.next_tick().is_some() {
+            RetryConfig::default()
+        } else {
+            self.chain_retry_config(now)
+        };
+        let chain = Chain {
+            scheduled_time: now,
+            retry_config,
+            initiator: Initiator::Triggered,
+        };
+        Trigger::Start { chain, attempt: 0 }
     }
 
     /// Kill the active run without retrying it, keeping any pending retry
@@ -775,8 +783,8 @@ mod tests {
     }
 
     #[test]
-    fn test_triggered_run_never_retries() {
-        let mut state = unscheduled(retry(3));
+    fn test_trigger_before_tick_never_retries() {
+        let mut state = every_minute(retry(3));
 
         assert_eq!(
             state.on_trigger(start_time()),
@@ -931,5 +939,170 @@ mod tests {
             [Action::SaveResumeTime(_), Action::Start { attempt: 0, .. }]
         );
         assert_eq!(state.retry_at(), None);
+    }
+
+    /// A job that ran every minute in 2026, resumed after that year ended
+    fn ended(retry: RetryConfig) -> JobState<()> {
+        let schedule = Schedule::from_str("0 * * * * * 2026").unwrap();
+        let resume_at = Utc.with_ymd_and_hms(2027, 1, 2, 0, 0, 0).unwrap();
+        let policy = RunPolicy {
+            retry,
+            ..RunPolicy::default()
+        };
+        JobState::new(
+            "job".to_owned(),
+            policy,
+            Some(ScheduledJob::new(schedule, resume_at)),
+        )
+    }
+
+    /// A job that runs only at the start of 2026, so its schedule has no period
+    fn once(retry: RetryConfig) -> JobState<()> {
+        let schedule = Schedule::from_str("0 0 0 1 1 * 2026").unwrap();
+        let resume_at = start_time() - chrono::Duration::days(2);
+        let policy = RunPolicy {
+            retry,
+            ..RunPolicy::default()
+        };
+        JobState::new(
+            "job".to_owned(),
+            policy,
+            Some(ScheduledJob::new(schedule, resume_at)),
+        )
+    }
+
+    fn default_delay(limit: usize) -> RetryConfig {
+        RetryConfig {
+            limit: RetryLimit::Limited(limit),
+            delay: None,
+        }
+    }
+
+    fn triggered_chain(now: DateTime<Utc>, retry_config: RetryConfig) -> Trigger {
+        Trigger::Start {
+            chain: Chain {
+                scheduled_time: now,
+                retry_config,
+                initiator: Initiator::Triggered,
+            },
+            attempt: 0,
+        }
+    }
+
+    #[test]
+    fn test_trigger_restarts_exhausted_retries() {
+        let mut state = unscheduled(retry(1));
+        let actions = state.on_startup(start_time());
+        start(&mut state, actions);
+        state.on_exit(Exit::Status(Some(1)), start_time());
+        let actions = state.on_retry_due();
+        start(&mut state, actions);
+        state.on_exit(Exit::Status(Some(1)), start_time());
+        assert_eq!(state.retry_at(), None);
+
+        assert_eq!(
+            state.on_trigger(minute(10)),
+            triggered_chain(minute(10), retry(1))
+        );
+    }
+
+    #[test]
+    fn test_trigger_unscheduled_default_delay() {
+        let mut state = unscheduled(default_delay(1));
+        let actions = state.on_startup(start_time());
+        start(&mut state, actions);
+        state.on_exit(Exit::Status(Some(0)), start_time());
+
+        assert_eq!(
+            state.on_trigger(minute(10)),
+            triggered_chain(
+                minute(10),
+                RetryConfig {
+                    limit: RetryLimit::Limited(1),
+                    delay: Some(Duration::from_secs(5)),
+                }
+            )
+        );
+    }
+
+    #[test]
+    fn test_trigger_after_kill_restarts_retries() {
+        let mut state = unscheduled(retry(1));
+        let actions = state.on_startup(start_time());
+        start(&mut state, actions);
+        state.on_kill();
+
+        assert_eq!(
+            state.on_trigger(minute(1)),
+            triggered_chain(minute(1), retry(1))
+        );
+    }
+
+    #[test]
+    fn test_trigger_after_success_restarts_retries() {
+        let mut state = unscheduled(retry(2));
+        let actions = state.on_startup(start_time());
+        start(&mut state, actions);
+        state.on_exit(Exit::Status(Some(0)), start_time());
+
+        assert_eq!(
+            state.on_trigger(minute(1)),
+            triggered_chain(minute(1), retry(2))
+        );
+    }
+
+    #[test]
+    fn test_trigger_ended_schedule_restarts() {
+        let mut state = ended(retry(1));
+        let now = Utc.with_ymd_and_hms(2027, 1, 3, 0, 0, 0).unwrap();
+        assert_eq!(state.next_tick(), None);
+
+        assert_eq!(state.on_trigger(now), triggered_chain(now, retry(1)));
+    }
+
+    #[test]
+    fn test_trigger_ended_schedule_default_delay() {
+        let mut state = once(default_delay(1));
+        let only_run = state.next_tick().unwrap();
+        let actions = state.on_tick(only_run);
+        start(&mut state, actions);
+        state.on_exit(Exit::Status(Some(0)), only_run);
+        let now = only_run + chrono::Duration::minutes(1);
+
+        assert_eq!(
+            state.on_trigger(now),
+            triggered_chain(
+                now,
+                RetryConfig {
+                    limit: RetryLimit::Limited(1),
+                    delay: Some(Duration::from_secs(5)),
+                }
+            )
+        );
+    }
+
+    #[test]
+    fn test_trigger_starts_scheduled_retry() {
+        let mut state = every_minute(retry(1));
+        let chain = scheduled_chain(&mut state, 1);
+        state.on_exit(Exit::Status(Some(1)), minute(1));
+
+        assert_eq!(
+            state.on_trigger(minute(1)),
+            Trigger::Start { chain, attempt: 1 }
+        );
+        assert_eq!(state.retry_at(), None);
+    }
+
+    #[test]
+    fn test_tick_without_period_default_delay() {
+        let mut state = once(default_delay(1));
+        let only_run = state.next_tick().unwrap();
+
+        let actions = state.on_tick(only_run);
+        let chain = start(&mut state, actions);
+
+        assert_eq!(state.next_tick(), None);
+        assert_eq!(chain.retry_config.delay, Some(Duration::from_secs(5)));
     }
 }

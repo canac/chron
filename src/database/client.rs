@@ -72,7 +72,7 @@ impl ClientDatabase {
         })
     }
 
-    /// Trigger a one-off job run
+    /// Trigger a job run
     pub async fn trigger_job(&mut self, name: &str) -> Result<TriggerResult> {
         let req = Request::Trigger {
             name: name.to_owned(),

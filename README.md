@@ -253,7 +253,7 @@ $ chron logs online-backup
 
 ### `trigger` Subcommand
 
-`chron trigger [job]` will trigger a one-off run of a job if it is not already running. Pass the `--wait` flag to wait for the run to complete, streaming its output to the terminal and exiting with the job's exit code.
+`chron trigger [job]` will trigger a run of a job if it is not already running. Pass the `--wait` flag to wait for the run to complete, streaming its output to the terminal and exiting with the job's exit code.
 
 ```sh
 $ chron trigger online-backup

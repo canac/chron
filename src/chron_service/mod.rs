@@ -200,7 +200,7 @@ impl ChronService {
         rx.await.unwrap_or(KillResult::NotRunning)
     }
 
-    /// Trigger a one-off job run if it's not already running, or start a pending retry now
+    /// Trigger a job run if it's not already running, or start a pending retry now
     pub async fn trigger(&self, name: &str) -> Result<TriggerResult> {
         let Some(task) = self.jobs.get(name) else {
             return Ok(TriggerResult::NotFound);
