@@ -14,7 +14,7 @@ use log::{LevelFilter, info};
 use notify::RecursiveMode;
 use notify_debouncer_mini::{DebounceEventResult, new_debouncer};
 use std::fmt::Write as _;
-use std::io::{BufWriter, ErrorKind, IsTerminal, Write, stdin};
+use std::io::{ErrorKind, IsTerminal, Read, Seek, SeekFrom, Write, stdin};
 use std::path::PathBuf;
 use std::process::exit;
 use std::sync::Arc;
@@ -321,6 +321,44 @@ async fn open_log(job: &Job, run_id: u32) -> Result<tokio::fs::File> {
     }
 }
 
+/// Return the offset where the last `num_lines` lines of `file` start, scanning backward from its end
+fn tail_start(file: &mut (impl Read + Seek), num_lines: usize) -> std::io::Result<u64> {
+    const CHUNK: usize = 8192;
+
+    let len = file.seek(SeekFrom::End(0))?;
+    if num_lines == 0 {
+        return Ok(len);
+    }
+
+    let mut buf = [0; CHUNK];
+    let mut pos = len;
+    let mut found = 0;
+    while pos > 0 {
+        let size = usize::try_from(pos).map_or(CHUNK, |pos| pos.min(CHUNK));
+        pos -= size as u64;
+        let chunk = &mut buf[..size];
+        file.seek(SeekFrom::Start(pos))?;
+        file.read_exact(chunk)?;
+        for (offset, _) in chunk
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, byte)| **byte == b'\n')
+        {
+            let newline = pos + offset as u64;
+            // A trailing newline ends the last line instead of starting another
+            if newline + 1 == len {
+                continue;
+            }
+            found += 1;
+            if found == num_lines {
+                return Ok(newline + 1);
+            }
+        }
+    }
+    Ok(0)
+}
+
 /// Stream a run's log file to stdout until the run completes
 async fn stream_logs(
     db: &ClientDatabase,
@@ -375,27 +413,23 @@ pub async fn logs(db: ClientDatabase, args: LogsArgs) -> Result<()> {
         bail!("No runs found for job {name}")
     };
 
-    let file = open_log(&job, run_id).await?;
-    let mut reader = BufReader::new(file);
+    let mut file = open_log(&job, run_id).await?.into_std().await;
+    let start = match lines {
+        Some(lines) => tail_start(&mut file, lines).context("Failed to read log file")?,
+        None => 0,
+    };
+    file.seek(SeekFrom::Start(start))
+        .context("Failed to read log file")?;
+    let mut reader = BufReader::new(tokio::fs::File::from_std(file));
 
     let mut logs = String::new();
     reader
         .read_to_string(&mut logs)
         .await
         .context("Failed to read log file")?;
-
-    if let Some(lines) = lines {
-        let log_lines = logs.lines().collect::<Vec<_>>();
-        let start = log_lines.len().saturating_sub(lines);
-
-        let mut writer = BufWriter::new(std::io::stdout().lock());
-        for line in &log_lines[start..] {
-            writeln!(writer, "{line}")?;
-        }
-        writer.flush()?;
-    } else {
-        print!("{logs}");
-    }
+    let mut stdout = std::io::stdout();
+    stdout.write_all(logs.as_bytes())?;
+    stdout.flush()?;
 
     if follow {
         stream_logs(&db, run_id, &mut reader).await?;
@@ -441,4 +475,48 @@ pub async fn kill(mut db: ClientDatabase, args: KillArgs) -> Result<()> {
         KillResult::NotFound => bail!("Job {job} not found"),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn tail(content: &str, num_lines: usize) -> &str {
+        let start = tail_start(&mut Cursor::new(content), num_lines).unwrap();
+        &content[usize::try_from(start).unwrap()..]
+    }
+
+    #[test]
+    fn test_tail_trailing_newline() {
+        assert_eq!(tail("1\n2\n3\n", 2), "2\n3\n");
+    }
+
+    #[test]
+    fn test_tail_no_trailing_newline() {
+        assert_eq!(tail("1\n2\n3", 2), "2\n3");
+    }
+
+    #[test]
+    fn test_tail_more_than_available() {
+        assert_eq!(tail("1\n2\n", 5), "1\n2\n");
+        assert_eq!(tail("", 5), "");
+    }
+
+    #[test]
+    fn test_tail_zero_lines() {
+        assert_eq!(tail("1\n2\n", 0), "");
+    }
+
+    #[test]
+    fn test_tail_blank_lines() {
+        assert_eq!(tail("1\n\n\n", 2), "\n\n");
+    }
+
+    #[test]
+    fn test_tail_across_chunks() {
+        let long = "x".repeat(20_000);
+        let content = format!("1\n{long}\n2\n");
+        assert_eq!(tail(&content, 2), format!("{long}\n2\n"));
+    }
 }
