@@ -4,7 +4,7 @@ use super::job_state::{Action, ActiveRun, Chain, Exit, JobState, Trigger};
 use super::runner::{Process, Runner};
 use super::scheduled_job::ScheduledJob;
 use crate::chronfile::RetryLimit;
-use crate::database::{HostDatabase, KillResult, TriggerResult};
+use crate::database::{HostDatabase, KillResult, NextRun, TriggerResult};
 use chrono::{DateTime, Utc};
 use log::{debug, info, warn};
 use std::future::pending;
@@ -299,7 +299,7 @@ impl<R: Runner> JobTask<R> {
     }
 
     /// Kill a run's process group and record the run with no retry
-    async fn kill(&self, mut run: ActiveRun<R::Process>, next_run: Option<DateTime<Utc>>) {
+    async fn kill(&self, mut run: ActiveRun<R::Process>, next_run: Option<NextRun>) {
         info!(
             "{}: killing running process \"{}\"",
             self.job.name, self.job.definition.command
@@ -317,20 +317,10 @@ impl<R: Runner> JobTask<R> {
         self.complete(run.id, status_code, next_run).await;
     }
 
-    async fn complete(
-        &self,
-        run_id: u32,
-        status_code: Option<i32>,
-        next_run: Option<DateTime<Utc>>,
-    ) {
+    async fn complete(&self, run_id: u32, status_code: Option<i32>, next_run: Option<NextRun>) {
         if let Err(err) = self
             .db
-            .complete_run(
-                self.job.name.clone(),
-                run_id,
-                status_code,
-                next_run.as_ref(),
-            )
+            .complete_run(self.job.name.clone(), run_id, status_code, next_run)
             .await
         {
             self.log_error(&err);

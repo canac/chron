@@ -1,5 +1,6 @@
 use super::db::Database;
 use super::job_config::JobConfig;
+use super::models::NextRun;
 #[cfg(test)]
 use super::models::Run;
 use crate::chronfile::RetryLimit;
@@ -59,7 +60,7 @@ impl HostDatabase {
         name: String,
         run_id: u32,
         status_code: Option<i32>,
-        next_run: Option<&DateTime<Utc>>,
+        next_run: Option<NextRun>,
     ) -> Result<()> {
         self.db
             .complete_run(name, run_id, status_code, next_run)

@@ -13,16 +13,17 @@ use self::exec::ShellRunner;
 pub use self::exec::kill_all_groups;
 use self::job_task::{Command, JobTask};
 use self::scheduled_job::ScheduledJob;
+use crate::chronfile::env::Env;
 use crate::chronfile::{Chronfile, Config, JobDefinition};
 use crate::database::{HostDatabase, JobConfig, KillResult, TriggerResult};
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::Utc;
-use log::debug;
+use log::{debug, error};
 use std::collections::{HashMap, hash_map::Entry};
 use std::mem::take;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 pub struct Job {
@@ -48,20 +49,67 @@ pub struct Task {
     handle: JoinHandle<()>,
 }
 
+/// Progress of the host's chronfile reloads, for clients to read without the service lock
+#[derive(Clone, Default)]
+pub struct ReloadState {
+    /// How many reloads have started
+    pub reloads: u64,
+    pub reloading: bool,
+    /// The error from the last reload, if it failed
+    pub error: Option<String>,
+}
+
 pub struct ChronService {
     log_dir: PathBuf,
     db: Arc<HostDatabase>,
     jobs: HashMap<String, Task>,
+    chronfile_path: PathBuf,
+    reload_state: watch::Sender<ReloadState>,
 }
 
 impl ChronService {
     /// Create a new `ChronService` instance
-    pub fn new(data_dir: &Path, db: Arc<HostDatabase>) -> Self {
+    pub fn new(data_dir: &Path, db: Arc<HostDatabase>, chronfile_path: PathBuf) -> Self {
         Self {
             log_dir: data_dir.join("logs"),
             db,
             jobs: HashMap::new(),
+            chronfile_path,
+            reload_state: watch::Sender::new(ReloadState::default()),
         }
+    }
+
+    /// Return the path of the chronfile being run
+    pub fn chronfile_path(&self) -> &Path {
+        &self.chronfile_path
+    }
+
+    /// Watch the progress of chronfile reloads
+    pub fn watch_reload_state(&self) -> watch::Receiver<ReloadState> {
+        self.reload_state.subscribe()
+    }
+
+    /// Reload the chronfile and restart changed jobs, recording any error in the reload state
+    pub async fn reload(&mut self, env: &Env) {
+        self.reload_state.send_modify(|state| {
+            state.reloads += 1;
+            state.reloading = true;
+        });
+        let path = self.chronfile_path.clone();
+        let result = match Chronfile::load(&path, env).await {
+            Ok(chronfile) => {
+                debug!("Reloading chronfile {}", path.display());
+                self.start(chronfile).await
+            }
+            Err(err) => Err(err),
+        };
+        if let Err(err) = &result {
+            error!("Failed to reload chronfile {}\n{err:?}", path.display());
+        }
+        self.reload_state.send_modify(|state| {
+            state.reloading = false;
+            state.error = result.err().map(|err| format!("{err:#}"));
+        });
     }
 
     /// Start or restart chron service using the jobs defined in the provided chronfile
@@ -256,5 +304,20 @@ mod tests {
     #[test]
     fn test_shell_job_override() {
         assert_eq!(job(Some("/bin/bash")).shell(), "/bin/bash");
+    }
+
+    #[tokio::test]
+    async fn test_reload_updates_reload_state() {
+        let db = Arc::new(HostDatabase::open_in_memory().await.unwrap());
+        let dir = std::env::temp_dir();
+        let mut chron = ChronService::new(&dir, db, dir.join("missing-chronfile.toml"));
+        let state = chron.watch_reload_state();
+
+        chron.reload(&Env::mock()).await;
+
+        let state = state.borrow().clone();
+        assert_eq!(state.reloads, 1);
+        assert!(!state.reloading);
+        assert!(state.error.is_some());
     }
 }

@@ -28,6 +28,8 @@ tokio-util = "0.7.11"
 toml = { version = "0.9.11", default-features = false, features = ["parse", "serde"] }
 wincode = { version = "0.4.4", features = ["derive"] }
 textwrap = "0.16.4"
+ratatui = { version = "0.30", default-features = false, features = ["crossterm_0_29", "layout-cache"] }
+ansi-to-tui = "9"
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.30", default-features = false, features = ["fs", "signal"] }

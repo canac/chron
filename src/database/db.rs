@@ -1,5 +1,5 @@
 use super::job_config::JobConfig;
-use super::models::{Job, Run, RunStatus};
+use super::models::{Job, NextRun, Run, RunStatus};
 use crate::database::models::RawJob;
 use anyhow::{Context, Result};
 use async_sqlite::rusqlite::{self, OptionalExtension, ToSql};
@@ -60,7 +60,8 @@ CREATE TABLE IF NOT EXISTS job (
   initialized BOOLEAN NOT NULL DEFAULT FALSE,
   config JSON,
   resume_at DATETIME,
-  next_run DATETIME
+  next_run DATETIME,
+  next_run_retry BOOLEAN NOT NULL DEFAULT FALSE
 );
 
 CREATE TABLE IF NOT EXISTS run (
@@ -167,9 +168,10 @@ WHERE id = ?2",
         name: String,
         run_id: u32,
         status_code: Option<i32>,
-        next_run: Option<&DateTime<Utc>>,
+        next_run: Option<NextRun>,
     ) -> Result<()> {
-        let next_run = next_run.map(chrono::DateTime::naive_utc);
+        let retry = next_run.is_some_and(|next_run| next_run.retry);
+        let next_run = next_run.map(|next_run| next_run.scheduled_at.naive_utc());
         self.client
             .conn_mut(move |conn| {
                 let tx = conn.transaction()?;
@@ -177,9 +179,9 @@ WHERE id = ?2",
                 tx.execute(
                     "
 UPDATE job
-SET next_run = ?1
-WHERE name = ?2",
-                    (next_run, name),
+SET next_run = ?1, next_run_retry = ?2
+WHERE name = ?3",
+                    (next_run, retry, name),
                 )?;
 
                 tx.execute(
@@ -327,7 +329,8 @@ ON CONFLICT (name)
                 conn.execute(
                     "
 UPDATE job
-SET config = ?1, next_run = ?2, initialized = TRUE, resume_at = CASE WHEN ?3 THEN resume_at ELSE NULL END
+SET config = ?1, next_run = ?2, next_run_retry = FALSE, initialized = TRUE,
+    resume_at = CASE WHEN ?3 THEN resume_at ELSE NULL END
 WHERE name = ?4",
                     (serialized_config, next_run, scheduled_job, name),
                 )
@@ -398,7 +401,7 @@ WITH current_runs AS (
         WHERE job_name = r.job_name
     )
 )
-SELECT name, config, next_run, current_runs.pid AS pid
+SELECT name, config, next_run, next_run_retry, current_runs.pid AS pid
 FROM job
 LEFT JOIN current_runs ON current_runs.job_name = job.name
 WHERE name = {name_field} AND initialized = TRUE
@@ -479,7 +482,10 @@ mod tests {
             .unwrap();
         assert_eq!(
             db.get_active_jobs().await.unwrap().first().unwrap().status,
-            JobStatus::Waiting { next_run },
+            JobStatus::Waiting {
+                next_run,
+                retry: false,
+            },
         );
 
         insert_run(&db, name.clone()).await;
@@ -510,6 +516,33 @@ mod tests {
         assert_eq!(
             db.get_active_jobs().await.unwrap().first().unwrap().status,
             JobStatus::Completed,
+        );
+    }
+
+    #[test]
+    async fn test_complete_run_records_retry() {
+        let db = open_db().await;
+        let name = "job".to_owned();
+        db.create_jobs(vec![name.clone()]).await.unwrap();
+        db.initialize_job(name.clone(), JobConfig::default(), None)
+            .await
+            .unwrap();
+        let run_id = insert_run(&db, name.clone()).await;
+        let next_run = Utc::now();
+        let retry = NextRun {
+            scheduled_at: next_run,
+            retry: true,
+        };
+        db.complete_run(name.clone(), run_id, Some(1), Some(retry))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            db.get_active_job(name).await.unwrap().unwrap().status,
+            JobStatus::Waiting {
+                next_run,
+                retry: true,
+            },
         );
     }
 

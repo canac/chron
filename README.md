@@ -145,6 +145,27 @@ $ chron run --data-dir=~/.local/share/chron-2 chronfile2.toml
 
 You can view and manage a running `chron` process through the CLI.
 
+### `tui` Subcommand
+
+`chron tui` opens an interactive dashboard showing jobs, runs, and logs. Pass a job name to preselect that job.
+
+```sh
+$ chron tui
+$ chron tui online-backup
+```
+
+- `↑`/`↓`, `j`/`k`: select a job or run, or scroll the logs
+- `Space`/`b`: page down or up
+- `g`/`G`: jump to the top or bottom
+- `Enter`/`Tab`, `Esc`/`Shift+Tab`: move to the next or previous pane
+- `t`: trigger another run of the selected job
+- `x`: kill the selected job's current run
+- `o`: open the selected run's log file in `$PAGER` (defaults to `less -R`)
+- `e`: open the chronfile in `$VISUAL` or `$EDITOR` (defaults to `vi`)
+- `f`: toggle the time format between relative and absolute
+- `?`: show help
+- `q`: quit
+
 ### `jobs` Subcommand
 
 `chron jobs` will print the registered jobs, their command, and their status. In a terminal, the output updates live until you press `q`. Pass `--no-live` flag to print it once and exit.

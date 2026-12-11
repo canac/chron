@@ -10,10 +10,21 @@ pub enum JobStatus {
     Running { pid: u32 },
 
     /// The job is waiting for its next run at this timestamp
-    Waiting { next_run: DateTime<Utc> },
+    Waiting {
+        next_run: DateTime<Utc>,
+        /// The next run retries a failed run
+        retry: bool,
+    },
 
     /// The job is not running and will not run again
     Completed,
+}
+
+#[derive(Clone, Copy)]
+#[cfg_attr(test, derive(Debug, Eq, PartialEq))]
+pub struct NextRun {
+    pub scheduled_at: DateTime<Utc>,
+    pub retry: bool,
 }
 
 #[cfg_attr(test, derive(Debug, Eq, PartialEq))]
@@ -34,10 +45,12 @@ impl RawJob {
     pub fn from_row(row: &Row) -> Result<Self> {
         let pid: Option<u32> = row.get("pid")?;
         let next_run: Option<NaiveDateTime> = row.get("next_run")?;
+        let retry = row.get("next_run_retry")?;
         let status = pid.map_or_else(
             || {
                 next_run.map_or(JobStatus::Completed, |next_run| JobStatus::Waiting {
                     next_run: Utc.from_utc_datetime(&next_run),
+                    retry,
                 })
             },
             |pid| JobStatus::Running { pid },
@@ -78,11 +91,8 @@ pub enum RunStatus {
     Killed,
 }
 
+#[derive(Clone)]
 #[cfg_attr(test, derive(Debug, Eq, PartialEq))]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "only tests read the retry fields")
-)]
 pub struct Run {
     pub id: u32,
     pub scheduled_at: NaiveDateTime,
@@ -131,6 +141,27 @@ impl Run {
         Local.from_utc_datetime(&self.started_at)
     }
 
+    /// Return how long after its scheduled time the run started, or None for a retry
+    pub fn late(&self) -> Option<Duration> {
+        // A retry keeps the first attempt's scheduled time, so its lateness would include the delay
+        (self.attempt == 0).then(|| self.started_at.signed_duration_since(self.scheduled_at))
+    }
+
+    /// Return true if the run completed with a non-zero exit code
+    pub fn failed(&self) -> bool {
+        matches!(self.status, RunStatus::Completed { status_code, .. } if status_code != 0)
+    }
+
+    /// Return the run's attempt number, starting at 1
+    pub fn attempt_number(&self) -> usize {
+        self.attempt + 1
+    }
+
+    /// Return how many attempts the run gets in total, or None if it retries without limit
+    pub fn total_attempts(&self) -> Option<usize> {
+        self.max_attempts.map(|max_attempts| max_attempts + 1)
+    }
+
     /// Return the run's current elapsed execution time
     pub fn execution_time(&self) -> Option<Duration> {
         let ended_at = match self.status {
@@ -144,5 +175,72 @@ impl Run {
     /// Convert an isize to a usize, clamping to 0 on overflow
     fn cast_isize(value: isize) -> usize {
         usize::try_from(value).unwrap_or(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(attempt: usize, max_attempts: Option<usize>, status: RunStatus) -> Run {
+        let scheduled_at = NaiveDateTime::default();
+        Run {
+            id: 1,
+            scheduled_at,
+            started_at: scheduled_at + Duration::seconds(5),
+            attempt,
+            max_attempts,
+            status,
+        }
+    }
+
+    fn completed(status_code: i32) -> RunStatus {
+        RunStatus::Completed {
+            status_code,
+            ended_at: NaiveDateTime::default() + Duration::seconds(65),
+        }
+    }
+
+    #[test]
+    fn test_late_first_attempt() {
+        assert_eq!(
+            run(0, Some(3), completed(0)).late(),
+            Some(Duration::seconds(5))
+        );
+    }
+
+    #[test]
+    fn test_late_retry() {
+        assert_eq!(run(1, Some(3), completed(0)).late(), None);
+    }
+
+    #[test]
+    fn test_attempt_number() {
+        assert_eq!(run(0, None, completed(0)).attempt_number(), 1);
+        assert_eq!(run(2, Some(3), completed(0)).attempt_number(), 3);
+    }
+
+    #[test]
+    fn test_total_attempts() {
+        assert_eq!(run(0, Some(0), completed(0)).total_attempts(), Some(1));
+        assert_eq!(run(0, Some(3), completed(0)).total_attempts(), Some(4));
+        assert_eq!(run(0, None, completed(0)).total_attempts(), None);
+    }
+
+    #[test]
+    fn test_execution_time() {
+        assert_eq!(
+            run(0, None, completed(0)).execution_time(),
+            Some(Duration::seconds(60))
+        );
+        assert_eq!(run(0, None, RunStatus::Killed).execution_time(), None);
+    }
+
+    #[test]
+    fn test_failed() {
+        assert!(run(0, None, completed(1)).failed());
+        assert!(!run(0, None, completed(0)).failed());
+        assert!(!run(0, None, RunStatus::Killed).failed());
+        assert!(!run(0, None, RunStatus::Running { pid: 1 }).failed());
     }
 }

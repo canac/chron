@@ -14,6 +14,7 @@ mod commands;
 mod database;
 mod format;
 mod live;
+mod tui;
 
 use crate::{cli::Cli, database::ClientDatabase};
 use anyhow::{Context, Result};
@@ -48,6 +49,8 @@ async fn main() -> Result<()> {
     #[cfg(unix)]
     builder.mode(0o700);
     builder.create(&data_dir).await?;
+    // Jobs report log paths from here, so a relative --data-dir must not depend on each process's cwd
+    let data_dir = std::path::absolute(&data_dir)?;
 
     match cli.command {
         Command::Run(args) => {
@@ -76,6 +79,9 @@ async fn main() -> Result<()> {
         Command::Kill(args) => {
             let db = ClientDatabase::open(data_dir).await?;
             commands::kill(db, args).await?;
+        }
+        Command::Tui(args) => {
+            tui::run(data_dir, args).await?;
         }
     }
 

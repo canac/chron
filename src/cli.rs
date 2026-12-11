@@ -69,6 +69,12 @@ pub struct KillArgs {
 }
 
 #[derive(Parser)]
+pub struct TuiArgs {
+    /// Select this job at startup
+    pub job: Option<String>,
+}
+
+#[derive(Parser)]
 pub enum Command {
     /// Run a Chronfile
     Run(RunArgs),
@@ -90,6 +96,9 @@ pub enum Command {
 
     /// Kill the job's currently running process
     Kill(KillArgs),
+
+    /// Open an interactive dashboard of jobs, runs, and logs
+    Tui(TuiArgs),
 }
 
 #[derive(Parser)]

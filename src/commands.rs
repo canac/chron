@@ -10,7 +10,7 @@ use crate::live;
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Local, Utc};
 use colored::Colorize;
-use log::{LevelFilter, debug, error, info};
+use log::{LevelFilter, info};
 use notify::RecursiveMode;
 use notify_debouncer_mini::{DebounceEventResult, new_debouncer};
 use std::fmt::Write as _;
@@ -84,13 +84,15 @@ pub async fn run(chron_dir: PathBuf, args: RunArgs) -> Result<()> {
         })
         .init()?;
 
+    // Clients may run from another directory, so they need an absolute path to open the chronfile
+    let chronfile_path = std::path::absolute(&chronfile_path)?;
     let env = Env::from_host()?;
     let chronfile = Chronfile::load(&chronfile_path, &env).await?;
 
     let host_server = HostServer::new(&chron_dir).await?;
 
     let db = Arc::new(HostDatabase::open(&chron_dir).await?);
-    let mut chron = ChronService::new(&chron_dir, Arc::clone(&db));
+    let mut chron = ChronService::new(&chron_dir, Arc::clone(&db), chronfile_path.clone());
     chron.start(chronfile).await?;
     let chron_lock = Arc::new(RwLock::new(chron));
 
@@ -103,7 +105,6 @@ pub async fn run(chron_dir: PathBuf, args: RunArgs) -> Result<()> {
         .to_path_buf();
 
     let watcher_chron = Arc::clone(&chron_lock);
-    let watch_path = chronfile_path.clone();
     let handle = Handle::current();
     let mut debouncer = new_debouncer(Duration::from_secs(1), move |res: DebounceEventResult| {
         let Ok(events) = res else {
@@ -114,18 +115,7 @@ pub async fn run(chron_dir: PathBuf, args: RunArgs) -> Result<()> {
         }
 
         handle.block_on(async {
-            match Chronfile::load(&watch_path, &env).await {
-                Ok(chronfile) => {
-                    debug!("Reloading chronfile {}", watch_path.to_string_lossy());
-                    if let Err(err) = watcher_chron.write().await.start(chronfile).await {
-                        error!("Failed to start chron\n{err:?}");
-                    }
-                }
-                Err(err) => error!(
-                    "Failed to parse chronfile {}\n{err:?}",
-                    watch_path.to_string_lossy()
-                ),
-            }
+            watcher_chron.write().await.reload(&env).await;
         });
     })
     .context("Failed to create watcher debouncer")?;
@@ -205,7 +195,7 @@ async fn render_jobs(db: &ClientDatabase) -> Result<String> {
 
         let status = match job.status {
             JobStatus::Running { .. } => "running".green(),
-            JobStatus::Waiting { next_run } => {
+            JobStatus::Waiting { next_run, .. } => {
                 format!("next run {}", format_next_run(next_run)).cyan()
             }
             JobStatus::Completed => "next run never".red(),
@@ -236,9 +226,9 @@ async fn render_status(db: &ClientDatabase, name: &str) -> Result<String> {
     }
 
     let status = match job.status {
-        JobStatus::Running { pid } => format!("{} (pid {pid})", "running".green()),
+        JobStatus::Running { pid, .. } => format!("{} (pid {pid})", "running".green()),
         JobStatus::Completed => "not running".red().to_string(),
-        JobStatus::Waiting { next_run } => {
+        JobStatus::Waiting { next_run, .. } => {
             format!("not running (next run {})", format_next_run(next_run))
                 .cyan()
                 .to_string()

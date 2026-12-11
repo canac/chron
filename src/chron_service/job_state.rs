@@ -1,6 +1,7 @@
 use super::attempt::Attempt;
 use super::scheduled_job::ScheduledJob;
 use crate::chronfile::RetryConfig;
+use crate::database::NextRun;
 use chrono::{DateTime, Local, TimeZone, Utc};
 use log::{debug, warn};
 
@@ -65,13 +66,13 @@ pub enum Action<P> {
     /// Kill a run's process group and record the run
     Kill {
         run: ActiveRun<P>,
-        next_run: Option<DateTime<Utc>>,
+        next_run: Option<NextRun>,
     },
     /// Record a run that exited on its own
     Complete {
         run_id: u32,
         status_code: Option<i32>,
-        next_run: Option<DateTime<Utc>>,
+        next_run: Option<NextRun>,
     },
     RunErrorHandler {
         exit_code: i32,
@@ -119,11 +120,20 @@ impl<P, Z: TimeZone> JobState<P, Z> {
     }
 
     /// The sooner of the pending retry and the next tick, since a tick drops the retry
-    pub fn next_run(&self) -> Option<DateTime<Utc>> {
-        [self.retry_at(), self.next_tick()]
+    pub fn next_run(&self) -> Option<NextRun> {
+        let tick = self.next_tick().map(|scheduled_at| NextRun {
+            scheduled_at,
+            retry: false,
+        });
+        let retry = self.retry_at().map(|scheduled_at| NextRun {
+            scheduled_at,
+            retry: true,
+        });
+        // The tick comes first so it wins a tie, as it does in the job task
+        [tick, retry]
             .into_iter()
             .flatten()
-            .min()
+            .min_by_key(|next| next.scheduled_at)
     }
 
     pub const fn run_mut(&mut self) -> Option<&mut ActiveRun<P>> {
@@ -395,7 +405,10 @@ mod tests {
                 Action::Complete {
                     run_id: RUN_ID,
                     status_code: Some(2),
-                    next_run: Some(retry_at),
+                    next_run: Some(NextRun {
+                        scheduled_at: retry_at,
+                        retry: true,
+                    }),
                 },
                 Action::RunErrorHandler { exit_code: 2 },
             ]
@@ -412,7 +425,8 @@ mod tests {
 
         assert_matches!(
             actions.first(),
-            Some(Action::Complete { next_run, .. }) if *next_run == state.next_tick()
+            Some(Action::Complete { next_run: Some(next), .. })
+                if Some(next.scheduled_at) == state.next_tick() && !next.retry
         );
     }
 
@@ -430,7 +444,8 @@ mod tests {
         assert_eq!(state.retry_at(), Some(retry_at));
         assert_matches!(
             actions.first(),
-            Some(Action::Complete { next_run, .. }) if *next_run == Some(retry_at)
+            Some(Action::Complete { next_run: Some(next), .. })
+                if next.scheduled_at == retry_at && next.retry
         );
     }
 
@@ -474,7 +489,10 @@ mod tests {
                 Action::Complete {
                     run_id: RUN_ID,
                     status_code: Some(0),
-                    next_run: Some(next_tick),
+                    next_run: Some(NextRun {
+                        scheduled_at: next_tick,
+                        retry: false,
+                    }),
                 },
                 Action::SaveResumeTime(chain.scheduled_time),
             ]

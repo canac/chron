@@ -16,6 +16,15 @@ const HOST_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long to wait for a job's task to answer, which can be busy killing a run
 const JOB_TIMEOUT: Duration = HOST_TIMEOUT.saturating_add(KILL_GRACE);
 
+pub struct HostStatus {
+    pub chronfile_path: PathBuf,
+    /// The error from the most recent chronfile reload, if it failed
+    pub chronfile_error: Option<String>,
+    /// How many chronfile reloads have started
+    pub reloads: u64,
+    pub reloading: bool,
+}
+
 pub struct ClientDatabase {
     db: Database,
     /// None once a request fails, because a late response would be read as the next one's
@@ -42,6 +51,25 @@ impl ClientDatabase {
     /// Verify that the host is still running
     pub async fn check_connected(&self) -> Result<()> {
         handshake(&mut *self.stream.lock().await).await
+    }
+
+    /// Return the host's chronfile path and the progress of its chronfile reloads
+    pub async fn get_status(&mut self) -> Result<HostStatus> {
+        let Response::Status {
+            chronfile_path,
+            chronfile_error,
+            reloads,
+            reloading,
+        } = self.request(&Request::Status, HOST_TIMEOUT).await?
+        else {
+            bail!("Unexpected response")
+        };
+        Ok(HostStatus {
+            chronfile_path: PathBuf::from(chronfile_path),
+            chronfile_error,
+            reloads,
+            reloading,
+        })
     }
 
     /// Trigger a one-off job run

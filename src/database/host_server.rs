@@ -1,5 +1,5 @@
 use super::ipc::{self, Request, Response};
-use crate::chron_service::ChronService;
+use crate::chron_service::{ChronService, ReloadState};
 use anyhow::{Context, Result, anyhow, bail};
 use interprocess::local_socket::{
     GenericFilePath, ListenerOptions, ToFsName,
@@ -10,9 +10,16 @@ use log::info;
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tokio::sync::RwLock;
+use tokio::sync::{RwLock, watch};
 use tokio::task::{JoinHandle, JoinSet, spawn_blocking};
 use tokio_util::sync::CancellationToken;
+
+/// The host status that clients can read without waiting for the chron service
+#[derive(Clone)]
+struct Status {
+    chronfile_path: String,
+    reload_state: watch::Receiver<ReloadState>,
+}
 
 struct ServerHandle {
     cancel_token: CancellationToken,
@@ -86,13 +93,24 @@ impl HostServer {
     pub async fn start(&self, chron: Arc<RwLock<ChronService>>) {
         let listener = self.ipc_listener.write().await.take();
         if let Some(listener) = listener {
-            *self.server_handle.write().await = Some(Self::start_server(listener, chron));
+            let status = {
+                let chron_lock = chron.read().await;
+                Status {
+                    chronfile_path: chron_lock.chronfile_path().to_string_lossy().into_owned(),
+                    reload_state: chron_lock.watch_reload_state(),
+                }
+            };
+            *self.server_handle.write().await = Some(Self::start_server(listener, chron, status));
         }
     }
 
     /// Start the server that listens over IPC for client requests, executes them using the chron service, and sends back
     /// a response
-    fn start_server(listener: Listener, chron: Arc<RwLock<ChronService>>) -> ServerHandle {
+    fn start_server(
+        listener: Listener,
+        chron: Arc<RwLock<ChronService>>,
+        status: Status,
+    ) -> ServerHandle {
         let cancel_token = CancellationToken::new();
         let token = cancel_token.clone();
         let handle = tokio::spawn(async move {
@@ -105,6 +123,7 @@ impl HostServer {
                 };
                 let Ok(mut conn) = result else { break };
                 let chron = Arc::clone(&chron);
+                let status = status.clone();
                 let token = token.child_token();
                 connections.spawn(async move {
                     loop {
@@ -125,6 +144,16 @@ impl HostServer {
                                 let result = chron_lock.kill(&name).await;
                                 drop(chron_lock);
                                 Response::Kill { result }
+                            }
+                            // Skips the service lock, which a reload holds while it kills jobs
+                            Request::Status => {
+                                let state = status.reload_state.borrow().clone();
+                                Response::Status {
+                                    chronfile_path: status.chronfile_path.clone(),
+                                    chronfile_error: state.error,
+                                    reloads: state.reloads,
+                                    reloading: state.reloading,
+                                }
                             }
                         };
                         ipc::send(&mut conn, &res).await?;

@@ -7,6 +7,7 @@ const MAX_MESSAGE_LEN: usize = 64 * 1024;
 #[derive(SchemaRead, SchemaWrite)]
 pub enum Request {
     Connect,
+    Status,
     Trigger { name: String },
     Kill { name: String },
 }
@@ -30,8 +31,18 @@ pub enum KillResult {
 #[derive(SchemaRead, SchemaWrite)]
 pub enum Response {
     Connect,
-    Trigger { result: TriggerResult },
-    Kill { result: KillResult },
+    Status {
+        chronfile_path: String,
+        chronfile_error: Option<String>,
+        reloads: u64,
+        reloading: bool,
+    },
+    Trigger {
+        result: TriggerResult,
+    },
+    Kill {
+        result: KillResult,
+    },
 }
 
 /// Serialize a value and write it as a length-prefixed message

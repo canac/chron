@@ -27,4 +27,9 @@ impl JobConfig {
             log_dir: job.log_dir.clone(),
         }
     }
+
+    /// Return the path of the log file for the run with this id
+    pub fn log_path(&self, run_id: u32) -> PathBuf {
+        self.log_dir.join(format!("{run_id}.log"))
+    }
 }

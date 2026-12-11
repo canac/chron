@@ -14,7 +14,7 @@ use crate::chronfile::{
 };
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
-use std::{collections::HashMap, path::PathBuf};
+use std::{collections::HashMap, path::Path};
 use tokio::fs::read_to_string;
 
 #[derive(Debug, Deserialize)]
@@ -58,7 +58,7 @@ impl Chronfile {
 
 impl Chronfile {
     /// Load a chronfile by its path
-    pub async fn load(path: &PathBuf, env: &Env) -> Result<Self> {
+    pub async fn load(path: &Path, env: &Env) -> Result<Self> {
         let toml_str = read_to_string(path)
             .await
             .with_context(|| format!("Failed to read chronfile {}", path.display()))?;
