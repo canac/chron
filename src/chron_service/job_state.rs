@@ -1,6 +1,6 @@
 use super::attempt::Attempt;
 use super::scheduled_job::ScheduledJob;
-use crate::chronfile::{DEFAULT_STARTUP_RETRY_DELAY, RetryConfig};
+use crate::chronfile::{DEFAULT_STARTUP_RETRY_DELAY, Overlap, RetryConfig};
 use crate::database::NextRun;
 use chrono::{DateTime, Local, TimeZone, Utc};
 use log::{debug, warn};
@@ -91,6 +91,7 @@ pub enum Trigger {
 pub struct JobState<P, Z: TimeZone = Local> {
     name: String,
     retry_config: RetryConfig,
+    overlap: Overlap,
     scheduled_job: Option<ScheduledJob<Z>>,
     run: Option<ActiveRun<P>>,
     retry: Option<PendingRetry>,
@@ -100,11 +101,13 @@ impl<P, Z: TimeZone> JobState<P, Z> {
     pub const fn new(
         name: String,
         retry_config: RetryConfig,
+        overlap: Overlap,
         scheduled_job: Option<ScheduledJob<Z>>,
     ) -> Self {
         Self {
             name,
             retry_config,
+            overlap,
             scheduled_job,
             run: None,
             retry: None,
@@ -203,7 +206,8 @@ impl<P, Z: TimeZone> JobState<P, Z> {
         actions
     }
 
-    /// Tick the schedule and start a run if one elapsed, replacing any active run or pending retry
+    /// Tick the schedule and, if a run elapsed, handle any active run according to the overlap mode
+    /// A new run always replaces a pending retry
     pub fn on_tick(&mut self, now: DateTime<Utc>) -> Vec<Action<P>> {
         let Some(scheduled_job) = self.scheduled_job.as_mut() else {
             return Vec::new();
@@ -217,8 +221,37 @@ impl<P, Z: TimeZone> JobState<P, Z> {
         let Some(elapsed_runs) = elapsed_runs else {
             return Vec::new();
         };
+        let chain = Chain {
+            scheduled_time: elapsed_runs.oldest,
+            retry_config: RetryConfig {
+                delay: Some(retry_delay),
+                ..self.retry_config
+            },
+            initiator: Initiator::Scheduled {
+                scheduled_at: elapsed_runs.newest,
+            },
+        };
 
         let name = &self.name;
+        if let Some(run) = &mut self.run {
+            match self.overlap {
+                Overlap::Kill => {}
+                Overlap::Skip => {
+                    warn!("{name}: skipping run because the previous run is still running");
+                    return match &mut run.chain.initiator {
+                        // Saving now would be overwritten by the older time when the run ends
+                        Initiator::Scheduled { scheduled_at } => {
+                            *scheduled_at = elapsed_runs.newest;
+                            Vec::new()
+                        }
+                        Initiator::Startup | Initiator::Triggered => {
+                            vec![Action::SaveResumeTime(elapsed_runs.newest)]
+                        }
+                    };
+                }
+            }
+        }
+
         let replaced_run = self.run.take();
         let replaced_chain = replaced_run
             .as_ref()
@@ -229,7 +262,7 @@ impl<P, Z: TimeZone> JobState<P, Z> {
             (Some(_), Some(_)) => warn!("{name}: killing triggered run"),
             _ => {}
         }
-        let scheduled_time = elapsed_runs.oldest;
+        let scheduled_time = chain.scheduled_time;
         let late = crate::format::duration(&(now - scheduled_time));
         debug!("{name}: scheduled for {scheduled_time} ({late} late)");
 
@@ -243,16 +276,6 @@ impl<P, Z: TimeZone> JobState<P, Z> {
                 .and_then(|chain| chain.resume_time())
                 .map(Action::SaveResumeTime),
         );
-        let chain = Chain {
-            scheduled_time,
-            retry_config: RetryConfig {
-                delay: Some(retry_delay),
-                ..self.retry_config
-            },
-            initiator: Initiator::Scheduled {
-                scheduled_at: elapsed_runs.newest,
-            },
-        };
         actions.push(Action::Start { chain, attempt: 0 });
         actions
     }
@@ -339,14 +362,22 @@ mod tests {
     }
 
     fn unscheduled(retry_config: RetryConfig) -> JobState<()> {
-        JobState::new("job".to_owned(), retry_config, None)
+        JobState::new("job".to_owned(), retry_config, Overlap::Kill, None)
     }
 
     /// A job that runs at the start of every minute
     fn every_minute(retry_config: RetryConfig) -> JobState<()> {
+        overlapping(Overlap::Kill, retry_config)
+    }
+
+    fn overlapping(overlap: Overlap, retry_config: RetryConfig) -> JobState<()> {
         let schedule = Schedule::from_str("0 * * * * *").unwrap();
         let scheduled_job = ScheduledJob::new(schedule, start_time());
-        JobState::new("job".to_owned(), retry_config, Some(scheduled_job))
+        JobState::new("job".to_owned(), retry_config, overlap, Some(scheduled_job))
+    }
+
+    fn minute(minute: i64) -> DateTime<Utc> {
+        start_time() + chrono::Duration::minutes(minute)
     }
 
     /// Treat the last action, which must be a `Start`, as a run that started
@@ -709,5 +740,59 @@ mod tests {
             }]
         );
         assert_eq!(state.next_run(), None);
+    }
+
+    fn trigger(state: &mut JobState<()>, now: DateTime<Utc>) -> Chain {
+        let Trigger::Start { chain, attempt } = state.on_trigger(now) else {
+            panic!("expected the trigger to start a run");
+        };
+        start(state, vec![Action::Start { chain, attempt }])
+    }
+
+    #[test]
+    fn test_skip_keeps_active_run() {
+        let mut state = overlapping(Overlap::Skip, retry(0));
+        scheduled_chain(&mut state, 1);
+
+        assert_eq!(state.on_tick(minute(2)), []);
+        assert_eq!(state.on_trigger(minute(2)), Trigger::Running { pid: PID });
+    }
+
+    #[test]
+    fn test_skip_counts_skipped_tick_as_handled() {
+        let mut state = overlapping(Overlap::Skip, retry(0));
+        scheduled_chain(&mut state, 1);
+        state.on_tick(minute(2));
+
+        let actions = state.on_exit(Exit::Status(Some(0)), minute(2));
+
+        assert_matches!(
+            actions.as_slice(),
+            [Action::Complete { .. }, Action::SaveResumeTime(time)] if *time == minute(2)
+        );
+    }
+
+    #[test]
+    fn test_skip_during_triggered_run_saves_resume_time() {
+        let mut state = overlapping(Overlap::Skip, retry(0));
+        trigger(&mut state, start_time());
+
+        assert_eq!(
+            state.on_tick(minute(1)),
+            [Action::SaveResumeTime(minute(1))]
+        );
+    }
+
+    #[test]
+    fn test_skip_tick_replaces_pending_retry() {
+        let mut state = overlapping(Overlap::Skip, retry(1));
+        scheduled_chain(&mut state, 1);
+        state.on_exit(Exit::Status(Some(1)), minute(1));
+
+        assert_matches!(
+            state.on_tick(minute(2)).as_slice(),
+            [Action::SaveResumeTime(_), Action::Start { attempt: 0, .. }]
+        );
+        assert_eq!(state.retry_at(), None);
     }
 }

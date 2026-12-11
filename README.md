@@ -92,6 +92,21 @@ schedule = "0 0 * * * *"
 retry = { limit = 5, delay = "30s" }
 ```
 
+### `overlap`
+
+Set `overlap` to control what a scheduled job does when its schedule comes due while its last run is still running.
+
+- `"kill"` (default): kill the running process and start the new run.
+- `"skip"`: let the running process finish and skip the new run.
+
+```toml
+[jobs.sync]
+command = "./sync.sh"
+schedule = "0 */5 * * * *"
+# If a sync takes longer than 5 minutes, let it finish
+overlap = "skip"
+```
+
 ### `env`
 
 Set `env` to a table of environment variables to pass to the job's command. The `onError` handler does not receive them.

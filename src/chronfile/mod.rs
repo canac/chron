@@ -2,10 +2,12 @@ mod config;
 pub mod env;
 mod expand_tilde;
 mod job_definition;
+mod overlap;
 mod retry_config;
 
 pub use self::job_definition::JobDefinition;
 use self::job_definition::RawJobDefinition;
+pub use self::overlap::Overlap;
 pub use self::retry_config::{RetryConfig, RetryLimit};
 pub use crate::chronfile::config::{Config, DEFAULT_STARTUP_RETRY_DELAY};
 use crate::chronfile::{

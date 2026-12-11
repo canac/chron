@@ -1,7 +1,7 @@
-use super::RetryConfig;
 use super::expand_tilde::expand_tilde;
+use super::{Overlap, RetryConfig};
 use crate::chronfile::env::Env;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use cron::Schedule;
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -19,6 +19,7 @@ pub(super) struct RawJobDefinition {
     pub disabled: bool,
     #[serde(default)]
     pub retry: RetryConfig,
+    pub overlap: Option<Overlap>,
     #[serde(default)]
     pub env: HashMap<String, String>,
 }
@@ -30,6 +31,7 @@ pub struct JobDefinition {
     pub working_dir: Option<PathBuf>,
     pub shell: Option<String>,
     pub retry: RetryConfig,
+    pub overlap: Overlap,
     pub env: HashMap<String, String>,
 }
 
@@ -43,12 +45,16 @@ impl JobDefinition {
                 })
             })
             .transpose()?;
+        if schedule.is_none() && raw.overlap.is_some() {
+            bail!("Job {name} sets `overlap` without a `schedule`");
+        }
         Ok(Self {
             schedule,
             command: raw.command,
             working_dir: raw.working_dir.map(|path| expand_tilde(&path, env)),
             shell: raw.shell,
             retry: raw.retry,
+            overlap: raw.overlap.unwrap_or_default(),
             env: raw.env,
         })
     }
@@ -140,6 +146,40 @@ mod tests {
         assert_eq!(parse_job("command = 'echo'")?.shell, None);
         Ok(())
     }
+
+    #[test]
+    fn test_overlap() -> Result<()> {
+        let job = parse_job("command = 'echo'\nschedule = '* * * * * *'\noverlap = 'skip'")?;
+        assert_eq!(job.overlap, Overlap::Skip);
+        Ok(())
+    }
+
+    #[test]
+    fn test_overlap_omitted() -> Result<()> {
+        let job = parse_job("command = 'echo'\nschedule = '* * * * * *'")?;
+        assert_eq!(job.overlap, Overlap::Kill);
+        Ok(())
+    }
+
+    #[test]
+    fn test_overlap_invalid() {
+        let error =
+            parse_job("command = 'echo'\nschedule = '* * * * * *'\noverlap = 'foo'").unwrap_err();
+        assert!(
+            error.to_string().contains("unknown variant `foo`"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn test_overlap_without_schedule() {
+        let error = parse_job("command = 'echo'\noverlap = 'skip'").unwrap_err();
+        assert!(
+            error.to_string().contains("without a `schedule`"),
+            "{error}"
+        );
+    }
+
     #[test]
     fn test_env() -> Result<()> {
         let job = parse_job("command = 'echo'\nenv = { FOO = 'foo', BAR = 'bar' }")?;

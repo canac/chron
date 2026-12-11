@@ -95,7 +95,12 @@ impl<R: Runner> JobTask<R> {
         clock: Clock,
         runner: Arc<R>,
     ) -> Self {
-        let state = JobState::new(job.name.clone(), job.definition.retry, scheduled_job);
+        let state = JobState::new(
+            job.name.clone(),
+            job.definition.retry,
+            job.definition.overlap,
+            scheduled_job,
+        );
         Self {
             job,
             db,
@@ -363,7 +368,7 @@ async fn sleep_opt(clock: &Clock, timestamp: Option<DateTime<Utc>>) {
 mod tests {
     use super::Handled::{Exited, Retry, Startup, Tick};
     use super::*;
-    use crate::chronfile::{Config, JobDefinition, RetryConfig};
+    use crate::chronfile::{Config, JobDefinition, Overlap, RetryConfig};
     use crate::database::{Run, RunStatus};
     use anyhow::{Result, anyhow};
     use chrono::TimeZone;
@@ -482,12 +487,17 @@ mod tests {
 
     impl Harness {
         async fn spawn(schedule: Option<&str>, retry: RetryConfig) -> Self {
-            Self::spawn_resuming(schedule, retry, start_time()).await
+            Self::spawn_resuming(schedule, retry, Overlap::Kill, start_time()).await
+        }
+
+        async fn spawn_overlapping(schedule: &str, overlap: Overlap) -> Self {
+            Self::spawn_resuming(Some(schedule), no_retry(), overlap, start_time()).await
         }
 
         async fn spawn_resuming(
             schedule: Option<&str>,
             retry: RetryConfig,
+            overlap: Overlap,
             resume_at: DateTime<Utc>,
         ) -> Self {
             let schedule = schedule.map(|schedule| Schedule::from_str(schedule).unwrap());
@@ -504,6 +514,7 @@ mod tests {
                     working_dir: None,
                     shell: None,
                     retry,
+                    overlap,
                     env: HashMap::new(),
                 },
                 config: Arc::new(Config {
@@ -841,5 +852,25 @@ mod tests {
         assert_eq!(states(&runs), ["completed"]);
         assert_eq!(runs[0].status, RunStatus::Killed);
         assert_eq!(resume_time, start_time() + Duration::from_hours(1));
+    }
+
+    #[tokio::test]
+    async fn test_skip_lets_active_run_finish() {
+        let mut harness = Harness::spawn_overlapping("0 0 * * * *", Overlap::Skip).await;
+        harness.expect(&[Startup]).await;
+        harness.clock.advance(Duration::from_hours(1));
+        harness.expect(&[Tick]).await;
+        let process = harness.spawned();
+
+        harness.clock.advance(Duration::from_hours(1));
+        harness.expect(&[Tick]).await;
+        harness.assert_nothing_spawned();
+        process.exit(0);
+        harness.expect(&[Exited]).await;
+
+        let (runs, resume_time) = harness.shutdown_with_resume_time().await;
+        assert_eq!(states(&runs), ["completed"]);
+        assert_matches!(runs[0].status, RunStatus::Completed { status_code: 0, .. });
+        assert_eq!(resume_time, start_time() + Duration::from_hours(2));
     }
 }

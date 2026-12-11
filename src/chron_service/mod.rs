@@ -302,7 +302,7 @@ impl ChronService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chronfile::RetryConfig;
+    use crate::chronfile::{Overlap, RetryConfig};
 
     fn job(shell: Option<&str>) -> Job {
         Job {
@@ -313,6 +313,7 @@ mod tests {
                 working_dir: None,
                 shell: shell.map(str::to_owned),
                 retry: RetryConfig::default(),
+                overlap: Overlap::default(),
                 env: HashMap::new(),
             },
             config: Arc::new(Config {
