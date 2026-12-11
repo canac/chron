@@ -229,7 +229,7 @@ async fn spawn_command(job: &Job, run_id: u32) -> Result<RunningProcess> {
         .with_context(|| format!("Failed to create log dir {}", job.log_dir.display()))?;
     let log_path = job.log_dir.join(format!("{run_id}.log"));
     let mut open_options = OpenOptions::new();
-    open_options.create(true).append(true);
+    open_options.write(true).create(true).truncate(true);
     #[cfg(unix)]
     open_options.mode(0o600);
     let log_file = open_options
