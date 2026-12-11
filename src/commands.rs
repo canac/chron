@@ -262,6 +262,7 @@ async fn render_runs(db: &ClientDatabase, name: &str) -> Result<String> {
                 RunStatus::Completed { status_code, .. } => {
                     status_code.to_string().red().to_string()
                 }
+                RunStatus::TimedOut { .. } => "timed out".red().to_string(),
                 RunStatus::Killed => "killed".yellow().to_string(),
             };
             let execution_time = run
@@ -424,10 +425,11 @@ pub async fn trigger(mut db: ClientDatabase, args: TriggerArgs) -> Result<()> {
     let mut reader = BufReader::new(file);
     let status = stream_logs(&db, run_id, &mut reader).await?;
 
-    if let Some(RunStatus::Completed { status_code, .. }) = status {
-        exit(status_code)
+    match status {
+        Some(RunStatus::Completed { status_code, .. }) => exit(status_code),
+        Some(RunStatus::TimedOut { .. }) => bail!("Run timed out"),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 /// Implementation for the `kill` CLI command

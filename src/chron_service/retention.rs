@@ -207,7 +207,7 @@ mod tests {
 
     async fn completed_run(db: &HostDatabase, name: &str) -> u32 {
         let id = running_run(db, name).await;
-        db.complete_run(name.to_owned(), id, Some(0), None)
+        db.complete_run(name.to_owned(), id, Some(0), false, None)
             .await
             .unwrap();
         id

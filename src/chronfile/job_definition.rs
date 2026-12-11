@@ -7,6 +7,7 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::str::FromStr;
+use std::time::Duration;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -17,6 +18,8 @@ pub(super) struct RawJobDefinition {
     pub shell: Option<String>,
     #[serde(default)]
     pub disabled: bool,
+    #[serde(default, with = "humantime_serde")]
+    pub timeout: Option<Duration>,
     #[serde(default)]
     pub retry: RetryConfig,
     pub overlap: Option<Overlap>,
@@ -30,6 +33,7 @@ pub struct JobDefinition {
     pub command: String,
     pub working_dir: Option<PathBuf>,
     pub shell: Option<String>,
+    pub timeout: Option<Duration>,
     pub retry: RetryConfig,
     pub overlap: Overlap,
     pub env: HashMap<String, String>,
@@ -45,6 +49,9 @@ impl JobDefinition {
                 })
             })
             .transpose()?;
+        if raw.timeout == Some(Duration::ZERO) {
+            bail!("Job {name} sets `timeout` to zero");
+        }
         if schedule.is_none() && raw.overlap.is_some() {
             bail!("Job {name} sets `overlap` without a `schedule`");
         }
@@ -53,6 +60,7 @@ impl JobDefinition {
             command: raw.command,
             working_dir: raw.working_dir.map(|path| expand_tilde(&path, env)),
             shell: raw.shell,
+            timeout: raw.timeout,
             retry: raw.retry,
             overlap: raw.overlap.unwrap_or_default(),
             env: raw.env,
@@ -64,7 +72,6 @@ impl JobDefinition {
 mod tests {
     use super::super::RetryLimit;
     use anyhow::Result;
-    use std::time::Duration;
 
     use super::*;
 
@@ -75,6 +82,25 @@ mod tests {
     /// Parse a job and return its retry config
     fn parse_retry(input: &'static str) -> Result<RetryConfig> {
         Ok(parse_job(input)?.retry)
+    }
+
+    #[test]
+    fn test_timeout() -> Result<()> {
+        let job = parse_job("command = 'echo'\ntimeout = '1h 30m'")?;
+        assert_eq!(job.timeout, Some(Duration::from_mins(90)));
+        Ok(())
+    }
+
+    #[test]
+    fn test_timeout_omitted() -> Result<()> {
+        assert_eq!(parse_job("command = 'echo'")?.timeout, None);
+        Ok(())
+    }
+
+    #[test]
+    fn test_timeout_zero() {
+        let error = parse_job("command = 'echo'\ntimeout = '0s'").unwrap_err();
+        assert!(error.to_string().contains("`timeout`"), "{error}");
     }
 
     #[test]

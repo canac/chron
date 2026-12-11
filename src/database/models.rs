@@ -106,6 +106,9 @@ pub enum RunStatus {
         status_code: i32,
         ended_at: NaiveDateTime,
     },
+    TimedOut {
+        ended_at: NaiveDateTime,
+    },
     Killed,
 }
 
@@ -128,8 +131,13 @@ impl Run {
             "running" => RunStatus::Running {
                 pid: row.get("pid")?,
             },
-            "completed" => match (row.get("status_code")?, row.get("ended_at")?) {
-                (Some(status_code), Some(ended_at)) => RunStatus::Completed {
+            "completed" => match (
+                row.get("timed_out")?,
+                row.get("status_code")?,
+                row.get("ended_at")?,
+            ) {
+                (true, _, Some(ended_at)) => RunStatus::TimedOut { ended_at },
+                (false, Some(status_code), Some(ended_at)) => RunStatus::Completed {
                     status_code,
                     ended_at,
                 },
@@ -165,9 +173,13 @@ impl Run {
         (self.attempt == 0).then(|| self.started_at.signed_duration_since(self.scheduled_at))
     }
 
-    /// Return true if the run completed with a non-zero exit code
+    /// Return true if the run completed with a non-zero exit code or timed out
     pub fn failed(&self) -> bool {
-        matches!(self.status, RunStatus::Completed { status_code, .. } if status_code != 0)
+        match self.status {
+            RunStatus::Completed { status_code, .. } => status_code != 0,
+            RunStatus::TimedOut { .. } => true,
+            RunStatus::Running { .. } | RunStatus::Killed => false,
+        }
     }
 
     /// Return the run's attempt number, starting at 1
@@ -184,7 +196,9 @@ impl Run {
     pub fn execution_time(&self) -> Option<Duration> {
         let ended_at = match self.status {
             RunStatus::Running { .. } => Local::now(),
-            RunStatus::Completed { ended_at, .. } => Local.from_utc_datetime(&ended_at),
+            RunStatus::Completed { ended_at, .. } | RunStatus::TimedOut { ended_at } => {
+                Local.from_utc_datetime(&ended_at)
+            }
             RunStatus::Killed => return None,
         };
         Some(ended_at.signed_duration_since(self.started_at()))
@@ -258,6 +272,10 @@ mod tests {
     fn test_failed() {
         assert!(run(0, None, completed(1)).failed());
         assert!(!run(0, None, completed(0)).failed());
+        let timed_out = RunStatus::TimedOut {
+            ended_at: NaiveDateTime::default(),
+        };
+        assert!(run(0, None, timed_out).failed());
         assert!(!run(0, None, RunStatus::Killed).failed());
         assert!(!run(0, None, RunStatus::Running { pid: 1 }).failed());
     }

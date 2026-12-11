@@ -177,6 +177,7 @@ fn status_mark(status: &RunStatus) -> Span<'static> {
         RunStatus::Running { .. } => "▶".fg(ACCENT),
         RunStatus::Completed { status_code: 0, .. } => "●".green(),
         RunStatus::Completed { .. } => "✗".red(),
+        RunStatus::TimedOut { .. } => "◷".red(),
         RunStatus::Killed => "■".yellow(),
     }
 }
@@ -304,6 +305,7 @@ fn run_status(run: &Run) -> Span<'static> {
         RunStatus::Running { pid } => format!("pid {pid}"),
         RunStatus::Completed { status_code: 0, .. } => String::from("ok"),
         RunStatus::Completed { status_code, .. } => format!("exit {status_code}"),
+        RunStatus::TimedOut { .. } => String::from("timed out"),
         RunStatus::Killed => String::from("killed"),
     };
     Span::styled(text, status_mark(&run.status).style)
@@ -500,6 +502,12 @@ fn help_columns() -> [Vec<Line<'static>>; 3] {
                     ended_at: NaiveDateTime::default(),
                 }),
                 "Failed",
+            ),
+            (
+                status_mark(&RunStatus::TimedOut {
+                    ended_at: NaiveDateTime::default(),
+                }),
+                "Timed out",
             ),
             (status_mark(&RunStatus::Killed), "Killed"),
             ("·".dim(), "No run yet"),

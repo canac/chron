@@ -73,6 +73,7 @@ CREATE TABLE IF NOT EXISTS run (
   ended_at DATETIME,
   pid INTEGER,
   status_code INTEGER,
+  timed_out BOOLEAN NOT NULL DEFAULT FALSE,
   attempt INTEGER NOT NULL DEFAULT 0,
   max_attempts INTEGER
 );
@@ -162,12 +163,13 @@ WHERE id = ?2",
         Ok(())
     }
 
-    /// Mark a run as completed with a given status code and set its job's next run time
+    /// Mark a run as completed with a given status code and whether it timed out, and set its job's next run time
     pub async fn complete_run(
         &self,
         name: String,
         run_id: u32,
         status_code: Option<i32>,
+        timed_out: bool,
         next_run: Option<NextRun>,
     ) -> Result<()> {
         let retry = next_run.is_some_and(|next_run| next_run.retry);
@@ -187,9 +189,10 @@ WHERE name = ?3",
                 tx.execute(
                     "
 UPDATE run
-SET state = 'completed', ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'NOW'), status_code = ?1
-WHERE id = ?2",
-                    (status_code, run_id),
+SET state = 'completed', ended_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'NOW'), status_code = ?1,
+  timed_out = ?2
+WHERE id = ?3",
+                    (status_code, timed_out, run_id),
                 )?;
 
                 tx.commit()
@@ -525,7 +528,7 @@ mod tests {
             .await
             .unwrap();
         let run_id = insert_run(&db, name.clone()).await;
-        db.complete_run(name.clone(), run_id, Some(0), None)
+        db.complete_run(name.clone(), run_id, Some(0), false, None)
             .await
             .unwrap();
 
@@ -537,6 +540,20 @@ mod tests {
             db.get_active_jobs().await.unwrap().first().unwrap().status,
             JobStatus::Completed,
         );
+    }
+
+    #[test]
+    async fn test_complete_run_timed_out() {
+        let db = open_db().await;
+        let name = "job".to_owned();
+        db.create_jobs(vec![name.clone()]).await.unwrap();
+        let run_id = insert_run(&db, name.clone()).await;
+        db.complete_run(name.clone(), run_id, Some(143), true, None)
+            .await
+            .unwrap();
+
+        let status = db.get_run_status(run_id).await.unwrap();
+        assert_matches!(status, Some(RunStatus::TimedOut { .. }));
     }
 
     #[test]
@@ -553,7 +570,7 @@ mod tests {
             scheduled_at: next_run,
             retry: true,
         };
-        db.complete_run(name.clone(), run_id, Some(1), Some(retry))
+        db.complete_run(name.clone(), run_id, Some(1), false, Some(retry))
             .await
             .unwrap();
 
@@ -590,7 +607,7 @@ mod tests {
         assert_eq!(run.max_attempts, Some(3));
         assert_eq!(run.status, RunStatus::Running { pid: 0 });
 
-        db.complete_run(name.clone(), run_id, Some(0), None)
+        db.complete_run(name.clone(), run_id, Some(0), false, None)
             .await
             .unwrap();
         let run_id = db
@@ -607,7 +624,7 @@ mod tests {
         assert_eq!(runs[0].status, RunStatus::Running { pid: 1 });
         assert_matches!(runs[1].status, RunStatus::Completed { status_code: 0, .. });
 
-        db.complete_run(name.clone(), run_id, None, None)
+        db.complete_run(name.clone(), run_id, None, false, None)
             .await
             .unwrap();
         let runs = db.get_last_runs(name, 1).await.unwrap();

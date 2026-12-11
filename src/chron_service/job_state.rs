@@ -1,9 +1,11 @@
 use super::attempt::Attempt;
+use super::runner::Failure;
 use super::scheduled_job::ScheduledJob;
 use crate::chronfile::{DEFAULT_STARTUP_RETRY_DELAY, Overlap, RetryConfig};
 use crate::database::NextRun;
-use chrono::{DateTime, Local, TimeZone, Utc};
+use chrono::{DateTime, Local, TimeDelta, TimeZone, Utc};
 use log::{debug, warn};
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Initiator {
@@ -38,6 +40,7 @@ pub struct ActiveRun<P> {
     pub id: u32,
     pub pid: u32,
     pub process: P,
+    pub started_at: DateTime<Utc>,
     pub chain: Chain,
     pub attempt: usize,
 }
@@ -63,6 +66,11 @@ pub enum Action<P> {
         chain: Chain,
         attempt: usize,
     },
+    /// Kill a run that reached its timeout and record it as timed out
+    TimeOut {
+        run: ActiveRun<P>,
+        next_run: Option<NextRun>,
+    },
     /// Kill a run's process group and record the run
     Kill {
         run: ActiveRun<P>,
@@ -75,7 +83,7 @@ pub enum Action<P> {
         next_run: Option<NextRun>,
     },
     RunErrorHandler {
-        exit_code: i32,
+        failure: Failure,
     },
     SaveResumeTime(DateTime<Utc>),
 }
@@ -86,10 +94,19 @@ pub enum Trigger {
     Start { chain: Chain, attempt: usize },
 }
 
+/// How a job's runs are timed out, retried, and overlapped
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RunPolicy {
+    pub timeout: Option<Duration>,
+    pub retry: RetryConfig,
+    pub overlap: Overlap,
+}
+
 /// A job's runtime state and the rules for changing it, without any side effects
 /// `P` is the type of a run's process, and `Z` is the time zone of its schedule.
 pub struct JobState<P, Z: TimeZone = Local> {
     name: String,
+    timeout: Option<Duration>,
     retry_config: RetryConfig,
     overlap: Overlap,
     scheduled_job: Option<ScheduledJob<Z>>,
@@ -100,14 +117,14 @@ pub struct JobState<P, Z: TimeZone = Local> {
 impl<P, Z: TimeZone> JobState<P, Z> {
     pub const fn new(
         name: String,
-        retry_config: RetryConfig,
-        overlap: Overlap,
+        policy: RunPolicy,
         scheduled_job: Option<ScheduledJob<Z>>,
     ) -> Self {
         Self {
             name,
-            retry_config,
-            overlap,
+            timeout: policy.timeout,
+            retry_config: policy.retry,
+            overlap: policy.overlap,
             scheduled_job,
             run: None,
             retry: None,
@@ -116,6 +133,12 @@ impl<P, Z: TimeZone> JobState<P, Z> {
 
     pub fn next_tick(&self) -> Option<DateTime<Utc>> {
         self.scheduled_job.as_ref().and_then(ScheduledJob::next_run)
+    }
+
+    /// When the active run reaches its timeout, if it has one
+    pub fn timeout_at(&self) -> Option<DateTime<Utc>> {
+        let timeout = TimeDelta::from_std(self.timeout?).ok()?;
+        self.run.as_ref()?.started_at.checked_add_signed(timeout)
     }
 
     pub fn retry_at(&self) -> Option<DateTime<Utc>> {
@@ -198,11 +221,42 @@ impl<P, Z: TimeZone> JobState<P, Z> {
             && code != 0
         {
             warn!("{}: failed with exit code {code}", self.name);
-            actions.push(Action::RunErrorHandler { exit_code: code });
+            actions.push(Action::RunErrorHandler {
+                failure: Failure::ExitCode(code),
+            });
         }
         if next_attempt.is_none() {
             actions.extend(run.chain.resume_time().map(Action::SaveResumeTime));
         }
+        actions
+    }
+
+    /// Kill the active run that reached its timeout and schedule its retry, if any
+    pub fn on_timeout(&mut self, now: DateTime<Utc>) -> Vec<Action<P>> {
+        let Some(run) = self.run.take() else {
+            return Vec::new();
+        };
+        warn!("{}: timed out", self.name);
+        let attempt = Attempt {
+            attempt: run.attempt,
+        };
+        let next_attempt = attempt.next_attempt(None, &run.chain.retry_config, now);
+        self.retry = next_attempt.map(|at| PendingRetry {
+            at,
+            chain: run.chain,
+            attempt: run.attempt + 1,
+        });
+        let resume_time = run.chain.resume_time().filter(|_| next_attempt.is_none());
+        let mut actions = vec![
+            Action::TimeOut {
+                run,
+                next_run: self.next_run(),
+            },
+            Action::RunErrorHandler {
+                failure: Failure::TimedOut,
+            },
+        ];
+        actions.extend(resume_time.map(Action::SaveResumeTime));
         actions
     }
 
@@ -361,19 +415,40 @@ mod tests {
         }
     }
 
-    fn unscheduled(retry_config: RetryConfig) -> JobState<()> {
-        JobState::new("job".to_owned(), retry_config, Overlap::Kill, None)
+    fn unscheduled(retry: RetryConfig) -> JobState<()> {
+        let policy = RunPolicy {
+            retry,
+            ..RunPolicy::default()
+        };
+        JobState::new("job".to_owned(), policy, None)
     }
 
     /// A job that runs at the start of every minute
-    fn every_minute(retry_config: RetryConfig) -> JobState<()> {
-        overlapping(Overlap::Kill, retry_config)
+    fn every_minute(retry: RetryConfig) -> JobState<()> {
+        overlapping(Overlap::Kill, retry)
     }
 
-    fn overlapping(overlap: Overlap, retry_config: RetryConfig) -> JobState<()> {
+    fn overlapping(overlap: Overlap, retry: RetryConfig) -> JobState<()> {
+        scheduled(RunPolicy {
+            timeout: None,
+            retry,
+            overlap,
+        })
+    }
+
+    /// A job that runs every minute and times out after 30 seconds
+    fn timing_out(retry: RetryConfig) -> JobState<()> {
+        scheduled(RunPolicy {
+            timeout: Some(Duration::from_secs(30)),
+            retry,
+            overlap: Overlap::Kill,
+        })
+    }
+
+    fn scheduled(policy: RunPolicy) -> JobState<()> {
         let schedule = Schedule::from_str("0 * * * * *").unwrap();
         let scheduled_job = ScheduledJob::new(schedule, start_time());
-        JobState::new("job".to_owned(), retry_config, overlap, Some(scheduled_job))
+        JobState::new("job".to_owned(), policy, Some(scheduled_job))
     }
 
     fn minute(minute: i64) -> DateTime<Utc> {
@@ -389,6 +464,7 @@ mod tests {
             id: RUN_ID,
             pid: PID,
             process: (),
+            started_at: chain.scheduled_time,
             chain,
             attempt,
         });
@@ -430,6 +506,65 @@ mod tests {
     }
 
     #[test]
+    fn test_timeout_counts_from_attempt_start() {
+        let mut state = timing_out(retry(0));
+        assert_eq!(state.timeout_at(), None);
+
+        let chain = scheduled_chain(&mut state, 1);
+
+        assert_eq!(
+            state.timeout_at(),
+            Some(chain.scheduled_time + Duration::from_secs(30))
+        );
+    }
+
+    #[test]
+    fn test_no_timeout_without_config() {
+        let mut state = every_minute(retry(0));
+        scheduled_chain(&mut state, 1);
+
+        assert_eq!(state.timeout_at(), None);
+    }
+
+    #[test]
+    fn test_timeout_kills_and_schedules_retry() {
+        let mut state = timing_out(retry(1));
+        scheduled_chain(&mut state, 1);
+        let now = minute(1) + Duration::from_secs(30);
+        let retry_at = now + Duration::from_mins(5);
+
+        let actions = state.on_timeout(now);
+
+        assert_matches!(
+            actions.as_slice(),
+            [
+                Action::TimeOut { run, next_run: Some(next) },
+                Action::RunErrorHandler { failure: Failure::TimedOut },
+            ] if run.id == RUN_ID && next.scheduled_at == state.next_tick().unwrap()
+        );
+        assert_eq!(state.retry_at(), Some(retry_at));
+        assert_eq!(state.timeout_at(), None);
+    }
+
+    #[test]
+    fn test_timeout_without_retry_saves_resume_time() {
+        let mut state = timing_out(retry(0));
+        scheduled_chain(&mut state, 1);
+
+        let actions = state.on_timeout(minute(1) + Duration::from_secs(30));
+
+        assert_eq!(actions.last(), Some(&Action::SaveResumeTime(minute(1))));
+        assert_eq!(state.retry_at(), None);
+    }
+
+    #[test]
+    fn test_timeout_without_run_does_nothing() {
+        let mut state = timing_out(retry(1));
+
+        assert_eq!(state.on_timeout(minute(1)), []);
+    }
+
+    #[test]
     fn test_failed_exit_schedules_retry() {
         let mut state = unscheduled(retry(1));
         let actions = state.on_startup(start_time());
@@ -448,7 +583,9 @@ mod tests {
                         retry: true,
                     }),
                 },
-                Action::RunErrorHandler { exit_code: 2 },
+                Action::RunErrorHandler {
+                    failure: Failure::ExitCode(2)
+                },
             ]
         );
         assert_eq!(state.retry_at(), Some(retry_at));

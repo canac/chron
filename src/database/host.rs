@@ -60,10 +60,11 @@ impl HostDatabase {
         name: String,
         run_id: u32,
         status_code: Option<i32>,
+        timed_out: bool,
         next_run: Option<NextRun>,
     ) -> Result<()> {
         self.db
-            .complete_run(name, run_id, status_code, next_run)
+            .complete_run(name, run_id, status_code, timed_out, next_run)
             .await
     }
 

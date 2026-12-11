@@ -312,6 +312,7 @@ mod tests {
                 command: "echo".to_owned(),
                 working_dir: None,
                 shell: shell.map(str::to_owned),
+                timeout: None,
                 retry: RetryConfig::default(),
                 overlap: Overlap::default(),
                 env: HashMap::new(),

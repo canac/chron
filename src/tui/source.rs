@@ -14,7 +14,7 @@ pub struct JobRow {
 }
 
 impl JobRow {
-    /// Return true if the job's most recent finished run exited with a non-zero code
+    /// Return true if the job's most recent finished run failed
     pub fn last_failed(&self) -> bool {
         self.history
             .iter()

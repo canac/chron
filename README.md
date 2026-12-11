@@ -65,9 +65,22 @@ command = "./backup.sh"
 shell = "/bin/bash"
 ```
 
+### `timeout`
+
+Set `timeout` to control how long runs have to complete. If they take longer than the timeout, chron terminates them.
+
+```toml
+[jobs.online-backup]
+command = "./backup.sh"
+schedule = "0 0 * * * *"
+# Kill a stuck backup after 30 minutes and try again in 5 minutes
+timeout = "30m"
+retry = { limit = 2, delay = "5m" }
+```
+
 ### `retry`
 
-chron can rerun jobs that fail with a non-zero exit code.
+chron can rerun jobs that fail with a non-zero exit code or [time out](#timeout).
 
 #### `retry.limit`
 
@@ -128,13 +141,14 @@ At the top level of the chronfile, you can define configuration for the entire `
 
 #### `config.onError`
 
-`onError` is an optional string that specifies an error handler when any job fails (exits with a non-zero status code). The script will be executed using `config.shell`, even if the failed job set its own `shell`. It is also executed in the job's working directory, if configured.
+`onError` is an optional string that specifies an error handler when any job fails (exits with a non-zero status code or reaches its [`timeout`](#timeout)). The script will be executed using `config.shell`, even if the failed job set its own `shell`. It is also executed in the job's working directory, if configured.
 
 Information about the current run is passed to the `onError` error handler through environment variables:
 
 - `CHRON_JOB`: The name of the job that failed
 - `CHRON_COMMAND`: The command that failed
-- `CHRON_EXIT_CODE`: The failed command's exit code
+- `CHRON_EXIT_CODE`: The failed command's exit code, unset if it timed out
+- `CHRON_TIMED_OUT`: Set to `1` if the command timed out, unset otherwise
 
 #### `config.logRetention`
 

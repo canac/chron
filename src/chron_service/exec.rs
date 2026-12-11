@@ -1,5 +1,5 @@
 use super::Job;
-use super::runner::{Process, Runner};
+use super::runner::{Failure, Process, Runner};
 use anyhow::{Context, Result, anyhow};
 #[cfg(unix)]
 use nix::sys::signal::{Signal, killpg};
@@ -30,8 +30,8 @@ impl Runner for ShellRunner {
         spawn_command(job, run_id).await
     }
 
-    async fn run_error_handler(&self, job: &Job, exit_code: i32) -> Result<()> {
-        run_error_handler(job, exit_code).await
+    async fn run_error_handler(&self, job: &Job, failure: Failure) -> Result<()> {
+        run_error_handler(job, failure).await
     }
 }
 
@@ -78,7 +78,7 @@ fn shell_command(shell: &str, script: &str) -> Command {
 }
 
 /// Handle job failure by running the job's `error_command` script if configured
-async fn run_error_handler(job: &Job, exit_code: i32) -> Result<()> {
+async fn run_error_handler(job: &Job, failure: Failure) -> Result<()> {
     let Some(on_error_script) = &job.config.on_error else {
         return Ok(());
     };
@@ -87,8 +87,11 @@ async fn run_error_handler(job: &Job, exit_code: i32) -> Result<()> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .env("CHRON_JOB", &job.name)
-        .env("CHRON_COMMAND", &job.definition.command)
-        .env("CHRON_EXIT_CODE", exit_code.to_string());
+        .env("CHRON_COMMAND", &job.definition.command);
+    match failure {
+        Failure::ExitCode(exit_code) => command.env("CHRON_EXIT_CODE", exit_code.to_string()),
+        Failure::TimedOut => command.env("CHRON_TIMED_OUT", "1"),
+    };
     if let Some(working_dir) = &job.definition.working_dir {
         command.current_dir(working_dir);
     }

@@ -1,6 +1,6 @@
 use super::Job;
 use super::clock::Clock;
-use super::job_state::{Action, ActiveRun, Chain, Exit, JobState, Trigger};
+use super::job_state::{Action, ActiveRun, Chain, Exit, JobState, RunPolicy, Trigger};
 use super::runner::{Process, Runner};
 use super::scheduled_job::ScheduledJob;
 use crate::chronfile::RetryLimit;
@@ -23,6 +23,7 @@ pub enum Command {
 
 enum Event {
     Exited(io::Result<Option<i32>>),
+    TimedOut,
     Command(Command),
     Tick,
     Retry,
@@ -35,6 +36,7 @@ enum Event {
 pub enum Handled {
     Startup,
     Exited,
+    TimedOut,
     Trigger,
     Kill,
     Tick,
@@ -97,8 +99,11 @@ impl<R: Runner> JobTask<R> {
     ) -> Self {
         let state = JobState::new(
             job.name.clone(),
-            job.definition.retry,
-            job.definition.overlap,
+            RunPolicy {
+                timeout: job.definition.timeout,
+                retry: job.definition.retry,
+                overlap: job.definition.overlap,
+            },
             scheduled_job,
         );
         Self {
@@ -127,11 +132,13 @@ impl<R: Runner> JobTask<R> {
 
         loop {
             let next_tick = self.state.next_tick();
+            let timeout_at = self.state.timeout_at();
             let retry_at = self.state.retry_at();
             // Every branch must be cancel safe, so all state changes wait until after the select
             let event = tokio::select! {
                 biased;
                 status = wait_run(self.state.run_mut()) => Event::Exited(status),
+                () = sleep_opt(&self.clock, timeout_at) => Event::TimedOut,
                 command = inbox.recv() => command.map_or(Event::Shutdown, Event::Command),
                 () = sleep_opt(&self.clock, next_tick) => Event::Tick,
                 () = sleep_opt(&self.clock, retry_at) => Event::Retry,
@@ -153,6 +160,12 @@ impl<R: Runner> JobTask<R> {
                     self.apply(actions).await;
                     #[cfg(test)]
                     self.report(Handled::Exited);
+                }
+                Event::TimedOut => {
+                    let actions = self.state.on_timeout(now);
+                    self.apply(actions).await;
+                    #[cfg(test)]
+                    self.report(Handled::TimedOut);
                 }
                 Event::Command(Command::Trigger(reply)) => {
                     // A requester that is gone, such as an IPC connection closed by teardown, gets no run
@@ -211,17 +224,18 @@ impl<R: Runner> JobTask<R> {
                 Action::Start { chain, attempt } => {
                     self.start(chain, attempt).await;
                 }
-                Action::Kill { run, next_run } => self.kill(run, next_run).await,
+                Action::TimeOut { run, next_run } => self.kill(run, next_run, true).await,
+                Action::Kill { run, next_run } => self.kill(run, next_run, false).await,
                 Action::Complete {
                     run_id,
                     status_code,
                     next_run,
-                } => self.complete(run_id, status_code, next_run).await,
-                Action::RunErrorHandler { exit_code } => {
+                } => self.complete(run_id, status_code, false, next_run).await,
+                Action::RunErrorHandler { failure } => {
                     let job = Arc::clone(&self.job);
                     let runner = Arc::clone(&self.runner);
                     tokio::spawn(async move {
-                        if let Err(err) = runner.run_error_handler(&job, exit_code).await {
+                        if let Err(err) = runner.run_error_handler(&job, failure).await {
                             warn!("Failed to run error handler: {err}");
                         }
                     });
@@ -282,6 +296,7 @@ impl<R: Runner> JobTask<R> {
                     id: run_id,
                     pid: process.pid(),
                     process,
+                    started_at: self.clock.now(),
                     chain,
                     attempt,
                 });
@@ -289,7 +304,8 @@ impl<R: Runner> JobTask<R> {
             }
             Err(err) => {
                 self.log_error(&err);
-                self.complete(run_id, None, self.state.next_run()).await;
+                self.complete(run_id, None, false, self.state.next_run())
+                    .await;
                 self.end_failed_chain(chain).await;
                 None
             }
@@ -303,8 +319,13 @@ impl<R: Runner> JobTask<R> {
         }
     }
 
-    /// Kill a run's process group and record the run with no retry
-    async fn kill(&self, mut run: ActiveRun<R::Process>, next_run: Option<NextRun>) {
+    /// Kill a run's process group and record it, marking whether it reached its timeout
+    async fn kill(
+        &self,
+        mut run: ActiveRun<R::Process>,
+        next_run: Option<NextRun>,
+        timed_out: bool,
+    ) {
         info!(
             "{}: killing running process \"{}\"",
             self.job.name, self.job.definition.command
@@ -319,13 +340,26 @@ impl<R: Runner> JobTask<R> {
                 None
             }
         };
-        self.complete(run.id, status_code, next_run).await;
+        self.complete(run.id, status_code, timed_out, next_run)
+            .await;
     }
 
-    async fn complete(&self, run_id: u32, status_code: Option<i32>, next_run: Option<NextRun>) {
+    async fn complete(
+        &self,
+        run_id: u32,
+        status_code: Option<i32>,
+        timed_out: bool,
+        next_run: Option<NextRun>,
+    ) {
         if let Err(err) = self
             .db
-            .complete_run(self.job.name.clone(), run_id, status_code, next_run)
+            .complete_run(
+                self.job.name.clone(),
+                run_id,
+                status_code,
+                timed_out,
+                next_run,
+            )
             .await
         {
             self.log_error(&err);
@@ -366,8 +400,9 @@ async fn sleep_opt(clock: &Clock, timestamp: Option<DateTime<Utc>>) {
 
 #[cfg(test)]
 mod tests {
-    use super::Handled::{Exited, Retry, Startup, Tick};
+    use super::Handled::{Exited, Retry, Startup, Tick, TimedOut};
     use super::*;
+    use crate::chron_service::runner::Failure;
     use crate::chronfile::{Config, JobDefinition, Overlap, RetryConfig};
     use crate::database::{Run, RunStatus};
     use anyhow::{Result, anyhow};
@@ -440,7 +475,7 @@ mod tests {
         fail_spawns: AtomicBool,
         kills: Arc<FakeKills>,
         spawned: mpsc::UnboundedSender<FakeControl>,
-        error_handlers: mpsc::UnboundedSender<i32>,
+        error_handlers: mpsc::UnboundedSender<Failure>,
     }
 
     impl Runner for FakeRunner {
@@ -467,9 +502,9 @@ mod tests {
         fn run_error_handler(
             &self,
             _job: &Job,
-            exit_code: i32,
+            failure: Failure,
         ) -> impl Future<Output = Result<()>> + Send {
-            let _ = self.error_handlers.send(exit_code);
+            let _ = self.error_handlers.send(failure);
             ready(Ok(()))
         }
     }
@@ -482,22 +517,38 @@ mod tests {
         handle: JoinHandle<()>,
         handled: mpsc::UnboundedReceiver<Handled>,
         spawned: mpsc::UnboundedReceiver<FakeControl>,
-        error_handlers: mpsc::UnboundedReceiver<i32>,
+        error_handlers: mpsc::UnboundedReceiver<Failure>,
     }
 
     impl Harness {
         async fn spawn(schedule: Option<&str>, retry: RetryConfig) -> Self {
-            Self::spawn_resuming(schedule, retry, Overlap::Kill, start_time()).await
+            let policy = RunPolicy {
+                retry,
+                ..RunPolicy::default()
+            };
+            Self::spawn_resuming(schedule, policy, start_time()).await
         }
 
         async fn spawn_overlapping(schedule: &str, overlap: Overlap) -> Self {
-            Self::spawn_resuming(Some(schedule), no_retry(), overlap, start_time()).await
+            let policy = RunPolicy {
+                overlap,
+                ..RunPolicy::default()
+            };
+            Self::spawn_resuming(Some(schedule), policy, start_time()).await
+        }
+
+        async fn spawn_timing_out(timeout: Duration, retry: RetryConfig) -> Self {
+            let policy = RunPolicy {
+                timeout: Some(timeout),
+                retry,
+                overlap: Overlap::Kill,
+            };
+            Self::spawn_resuming(None, policy, start_time()).await
         }
 
         async fn spawn_resuming(
             schedule: Option<&str>,
-            retry: RetryConfig,
-            overlap: Overlap,
+            policy: RunPolicy,
             resume_at: DateTime<Utc>,
         ) -> Self {
             let schedule = schedule.map(|schedule| Schedule::from_str(schedule).unwrap());
@@ -513,8 +564,9 @@ mod tests {
                     command: "fake".to_owned(),
                     working_dir: None,
                     shell: None,
-                    retry,
-                    overlap,
+                    timeout: policy.timeout,
+                    retry: policy.retry,
+                    overlap: policy.overlap,
                     env: HashMap::new(),
                 },
                 config: Arc::new(Config {
@@ -628,7 +680,9 @@ mod tests {
         runs.iter()
             .map(|run| match run.status {
                 RunStatus::Running { .. } => "running",
-                RunStatus::Completed { .. } | RunStatus::Killed => "completed",
+                RunStatus::Completed { .. } | RunStatus::TimedOut { .. } | RunStatus::Killed => {
+                    "completed"
+                }
             })
             .collect()
     }
@@ -656,8 +710,64 @@ mod tests {
         assert_eq!(states(&runs), ["completed"]);
         assert_matches!(runs[0].status, RunStatus::Completed { status_code: 3, .. });
         let exit_code = timeout(TIMEOUT, harness.error_handlers.recv()).await;
-        assert_eq!(exit_code.unwrap(), Some(3));
+        assert_eq!(exit_code.unwrap(), Some(Failure::ExitCode(3)));
 
+        harness.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn test_timeout_kills_and_records_run() {
+        let mut harness = Harness::spawn_timing_out(Duration::from_secs(30), no_retry()).await;
+        harness.expect(&[Startup]).await;
+        let _process = harness.spawned();
+
+        harness.clock.advance(Duration::from_secs(30));
+        harness.expect(&[TimedOut]).await;
+
+        let runs = harness.runs().await;
+        assert_matches!(runs[0].status, RunStatus::TimedOut { .. });
+        let failure = timeout(TIMEOUT, harness.error_handlers.recv()).await;
+        assert_eq!(failure.unwrap(), Some(Failure::TimedOut));
+        harness.assert_idle().await;
+        harness.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn test_timeout_restarts_for_each_retry() {
+        let mut harness =
+            Harness::spawn_timing_out(Duration::from_secs(30), one_retry(Duration::from_mins(1)))
+                .await;
+        harness.expect(&[Startup]).await;
+        let _first = harness.spawned();
+        harness.clock.advance(Duration::from_secs(30));
+        harness.expect(&[TimedOut]).await;
+        harness.clock.advance(Duration::from_mins(1));
+        harness.expect(&[Retry]).await;
+        let second = harness.spawned();
+
+        harness.clock.advance(Duration::from_secs(29));
+        second.exit(0);
+        harness.expect(&[Exited]).await;
+
+        let runs = harness.runs().await;
+        assert_matches!(runs[0].status, RunStatus::TimedOut { .. });
+        assert_matches!(runs[1].status, RunStatus::Completed { status_code: 0, .. });
+        assert_eq!(runs[1].attempt, 1);
+        harness.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn test_exit_beats_simultaneous_timeout() {
+        let mut harness = Harness::spawn_timing_out(Duration::from_secs(30), no_retry()).await;
+        harness.expect(&[Startup]).await;
+
+        harness.spawned().exit(1);
+        harness.clock.advance(Duration::from_secs(30));
+        harness.expect(&[Exited]).await;
+
+        let runs = harness.runs().await;
+        assert_matches!(runs[0].status, RunStatus::Completed { status_code: 1, .. });
+        harness.assert_idle().await;
         harness.shutdown().await;
     }
 

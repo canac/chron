@@ -15,6 +15,13 @@ pub trait Process: Send + Sync + 'static {
     fn kill(&mut self) -> impl Future<Output = Result<Option<i32>>> + Send;
 }
 
+/// Why a run failed, for the job's error handler
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Failure {
+    ExitCode(i32),
+    TimedOut,
+}
+
 /// Starts the processes that jobs run
 pub trait Runner: Send + Sync + 'static {
     type Process: Process;
@@ -26,6 +33,6 @@ pub trait Runner: Send + Sync + 'static {
     fn run_error_handler(
         &self,
         job: &Job,
-        exit_code: i32,
+        failure: Failure,
     ) -> impl Future<Output = Result<()>> + Send;
 }
