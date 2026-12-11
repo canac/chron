@@ -1,16 +1,20 @@
 use serde::Deserialize;
+use std::time::Duration;
 
 #[cfg(not(target_os = "windows"))]
 pub const DEFAULT_SHELL: &str = "/bin/sh";
 #[cfg(target_os = "windows")]
 pub const DEFAULT_SHELL: &str = "cmd.exe";
 
+pub const DEFAULT_LOG_RETENTION: Duration = Duration::from_hours(90 * 24);
+
 #[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct RawConfig {
     pub shell: Option<String>,
-    #[serde(rename = "onError")]
     pub on_error: Option<String>,
+    #[serde(default, with = "humantime_serde")]
+    pub log_retention: Option<Duration>,
 }
 
 #[derive(Debug, Eq, PartialEq)]

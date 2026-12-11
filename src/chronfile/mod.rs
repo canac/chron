@@ -9,12 +9,12 @@ use self::job_definition::RawJobDefinition;
 pub use self::retry_config::{RetryConfig, RetryLimit};
 pub use crate::chronfile::config::Config;
 use crate::chronfile::{
-    config::{DEFAULT_SHELL, RawConfig},
+    config::{DEFAULT_LOG_RETENTION, DEFAULT_SHELL, RawConfig},
     env::Env,
 };
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
-use std::{collections::HashMap, path::Path};
+use std::{collections::HashMap, path::Path, time::Duration};
 use tokio::fs::read_to_string;
 
 #[derive(Debug, Deserialize)]
@@ -31,10 +31,16 @@ struct RawChronfile {
 pub struct Chronfile {
     pub config: Config,
     pub jobs: HashMap<String, JobDefinition>,
+    pub log_retention: Duration,
 }
 
 impl Chronfile {
     fn from_raw(raw: RawChronfile, env: &Env) -> Result<Self> {
+        let log_retention = raw.config.log_retention.unwrap_or(DEFAULT_LOG_RETENTION);
+        if log_retention.is_zero() {
+            bail!("logRetention must be greater than zero");
+        }
+
         let jobs = raw
             .jobs
             .into_iter()
@@ -52,6 +58,7 @@ impl Chronfile {
                 on_error: raw.config.on_error,
             },
             jobs,
+            log_retention,
         })
     }
 }
@@ -244,6 +251,35 @@ onError = 'echo failed'",
         assert_eq!(chronfile.config.on_error, None);
 
         Ok(())
+    }
+
+    #[test]
+    fn test_default_log_retention() -> Result<()> {
+        assert_eq!(
+            load_chronfile("")?.log_retention,
+            Duration::from_hours(90 * 24)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_log_retention() -> Result<()> {
+        let chronfile = load_chronfile(
+            "[config]
+logRetention = '7d'",
+        )?;
+        assert_eq!(chronfile.log_retention, Duration::from_hours(7 * 24));
+        Ok(())
+    }
+
+    #[test]
+    fn test_zero_log_retention() {
+        let error = load_chronfile(
+            "[config]
+logRetention = '0s'",
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "logRetention must be greater than zero");
     }
 
     #[test]

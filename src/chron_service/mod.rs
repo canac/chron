@@ -3,6 +3,7 @@ mod clock;
 mod exec;
 mod job_state;
 mod job_task;
+mod retention;
 mod runner;
 mod scheduled_job;
 
@@ -23,6 +24,7 @@ use std::collections::{HashMap, hash_map::Entry};
 use std::mem::take;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
@@ -65,6 +67,8 @@ pub struct ChronService {
     jobs: HashMap<String, Task>,
     chronfile_path: PathBuf,
     reload_state: watch::Sender<ReloadState>,
+    /// The log pruning task and the sender that gives it each new retention
+    pruner: Option<(watch::Sender<Duration>, JoinHandle<()>)>,
 }
 
 impl ChronService {
@@ -76,6 +80,7 @@ impl ChronService {
             jobs: HashMap::new(),
             chronfile_path,
             reload_state: watch::Sender::new(ReloadState::default()),
+            pruner: None,
         }
     }
 
@@ -114,6 +119,8 @@ impl ChronService {
 
     /// Start or restart chron service using the jobs defined in the provided chronfile
     pub async fn start(&mut self, chronfile: Chronfile) -> Result<()> {
+        self.prune_logs(chronfile.log_retention);
+
         let mut existing_jobs = take(&mut self.jobs);
         let mut new_jobs = HashMap::new();
 
@@ -157,8 +164,28 @@ impl ChronService {
 
     /// Stop the chron service and all running jobs, without consuming it
     pub async fn stop_in_place(&mut self) -> Result<()> {
+        if let Some((_, pruner)) = self.pruner.take() {
+            pruner.abort();
+            // Awaiting the aborted task drops its database reference
+            let _ = pruner.await;
+        }
         let jobs = take(&mut self.jobs);
         self.kill_jobs(jobs).await
+    }
+
+    /// Prune logs with this retention, starting the periodic pruner if it isn't running
+    fn prune_logs(&mut self, retention: Duration) {
+        if let Some((sender, _)) = &self.pruner {
+            sender.send_replace(retention);
+            return;
+        }
+        let sender = watch::Sender::new(retention);
+        let handle = tokio::spawn(retention::prune_periodically(
+            self.log_dir.clone(),
+            Arc::clone(&self.db),
+            sender.subscribe(),
+        ));
+        self.pruner = Some((sender, handle));
     }
 
     /// Kill a job's running process

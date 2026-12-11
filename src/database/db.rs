@@ -1,5 +1,5 @@
 use super::job_config::JobConfig;
-use super::models::{Job, NextRun, Run, RunStatus};
+use super::models::{Job, NextRun, Run, RunAge, RunStatus};
 use crate::database::models::RawJob;
 use anyhow::{Context, Result};
 use async_sqlite::rusqlite::{self, OptionalExtension, ToSql};
@@ -237,6 +237,26 @@ WHERE id = ?1 AND state != 'starting'",
             .await
             .context("Failed to get run status from the database")
             .map(|run| run.map(|run| run.status))
+    }
+
+    /// Read the ages of a job's runs that have one of the given ids, skipping ids with no run
+    pub async fn get_runs_by_id(&self, name: String, ids: Vec<u32>) -> Result<Vec<RunAge>> {
+        let ids = serde_json::to_string(&ids)?;
+        self.client
+            .conn(move |conn| {
+                // Pass the ids as one JSON array to avoid SQLite's limit on bound parameters
+                let mut statement = conn.prepare(
+                    "
+SELECT id, state = 'completed' AS completed, started_at
+FROM run
+WHERE job_name = ?1 AND id IN (SELECT value FROM json_each(?2))",
+                )?;
+                statement
+                    .query_map((name, ids), RunAge::from_row)?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .await
+            .context("Failed to load runs from the database")
     }
 
     /// Read the resume time of a job, setting it to the current time if it isn't set

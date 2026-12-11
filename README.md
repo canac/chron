@@ -121,11 +121,16 @@ Information about the current run is passed to the `onError` error handler throu
 - `CHRON_COMMAND`: The command that failed
 - `CHRON_EXIT_CODE`: The failed command's exit code
 
+#### `config.logRetention`
+
+`logRetention` is an optional duration that species how long to keep the log files of finished runs. Runs whose logs were deleted still appear in `chron runs`.
+
 #### Example
 
 ```toml
 [config]
 onError = 'echo "Job $CHRON_JOB ($CHRON_COMMAND) failed with exit code $CHRON_EXIT_CODE" >> /var/log/chron.log'
+logRetention = "30d"
 ```
 
 ## Making Up Missed Runs

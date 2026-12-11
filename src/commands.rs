@@ -3,7 +3,7 @@ use crate::chronfile::Chronfile;
 use crate::chronfile::env::Env;
 use crate::cli::{JobsArgs, KillArgs, LogsArgs, RunArgs, RunsArgs, StatusArgs, TriggerArgs};
 use crate::database::{
-    ClientDatabase, HostDatabase, HostServer, JobStatus, KillResult, RunStatus, TriggerResult,
+    ClientDatabase, HostDatabase, HostServer, Job, JobStatus, KillResult, RunStatus, TriggerResult,
 };
 use crate::format;
 use crate::live;
@@ -14,7 +14,7 @@ use log::{LevelFilter, info};
 use notify::RecursiveMode;
 use notify_debouncer_mini::{DebounceEventResult, new_debouncer};
 use std::fmt::Write as _;
-use std::io::{BufWriter, IsTerminal, Write, stdin};
+use std::io::{BufWriter, ErrorKind, IsTerminal, Write, stdin};
 use std::path::PathBuf;
 use std::process::exit;
 use std::sync::Arc;
@@ -305,6 +305,21 @@ async fn render_runs(db: &ClientDatabase, name: &str) -> Result<String> {
     Ok(output)
 }
 
+/// Open a run's log file, explaining when it is gone because it expired or was deleted
+async fn open_log(job: &Job, run_id: u32) -> Result<tokio::fs::File> {
+    match OpenOptions::new()
+        .read(true)
+        .open(job.config.log_path(run_id))
+        .await
+    {
+        Err(err) if err.kind() == ErrorKind::NotFound => bail!(
+            "Log for run {run_id} of job {} is unavailable (expired or deleted)",
+            job.name
+        ),
+        result => result.context("Failed to open log file"),
+    }
+}
+
 /// Stream a run's log file to stdout until the run completes
 async fn stream_logs(
     db: &ClientDatabase,
@@ -359,11 +374,7 @@ pub async fn logs(db: ClientDatabase, args: LogsArgs) -> Result<()> {
         bail!("No runs found for job {name}")
     };
 
-    let file = OpenOptions::new()
-        .read(true)
-        .open(job.config.log_dir.join(format!("{run_id}.log")))
-        .await
-        .context("Failed to open log file")?;
+    let file = open_log(&job, run_id).await?;
     let mut reader = BufReader::new(file);
 
     let mut logs = String::new();
@@ -409,11 +420,7 @@ pub async fn trigger(mut db: ClientDatabase, args: TriggerArgs) -> Result<()> {
         return Ok(());
     }
 
-    let file = OpenOptions::new()
-        .read(true)
-        .open(&job.config.log_dir.join(format!("{run_id}.log")))
-        .await
-        .context("Failed to open log file")?;
+    let file = open_log(&job, run_id).await?;
     let mut reader = BufReader::new(file);
     let status = stream_logs(&db, run_id, &mut reader).await?;
 

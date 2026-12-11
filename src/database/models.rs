@@ -27,6 +27,24 @@ pub struct NextRun {
     pub retry: bool,
 }
 
+/// What log pruning needs to know about a run
+pub struct RunAge {
+    pub id: u32,
+    pub completed: bool,
+    pub started_at: NaiveDateTime,
+}
+
+impl RunAge {
+    /// Create a `RunAge` model from a database row with `id`, `completed`, and `started_at` columns
+    pub fn from_row(row: &Row) -> Result<Self> {
+        Ok(Self {
+            id: row.get("id")?,
+            completed: row.get("completed")?,
+            started_at: row.get("started_at")?,
+        })
+    }
+}
+
 #[cfg_attr(test, derive(Debug, Eq, PartialEq))]
 pub struct Job {
     pub name: String,

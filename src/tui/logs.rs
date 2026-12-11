@@ -1,7 +1,7 @@
 use ansi_to_tui::IntoText;
 use ratatui::text::Text;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::path::PathBuf;
 
 /// The most of a log's end that the dashboard keeps and parses
@@ -41,9 +41,12 @@ impl LogView {
     /// Read any bytes appended to the log file since the last poll, unless scrolled up
     /// Reading waits until the view follows again, so the lines being read are never dropped.
     pub fn poll(&mut self) {
-        let Ok(mut file) = File::open(&self.path) else {
-            self.missing = true;
-            return;
+        let mut file = match File::open(&self.path) {
+            Ok(file) => file,
+            Err(err) => {
+                self.missing = err.kind() == ErrorKind::NotFound;
+                return;
+            }
         };
         self.missing = false;
         let Ok(len) = file.metadata().map(|metadata| metadata.len()) else {

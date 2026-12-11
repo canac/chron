@@ -1,8 +1,8 @@
 use super::db::Database;
 use super::job_config::JobConfig;
-use super::models::NextRun;
 #[cfg(test)]
 use super::models::Run;
+use super::models::{NextRun, RunAge};
 use crate::chronfile::RetryLimit;
 use anyhow::Result;
 use chrono::{DateTime, NaiveDateTime, Utc};
@@ -65,6 +65,10 @@ impl HostDatabase {
         self.db
             .complete_run(name, run_id, status_code, next_run)
             .await
+    }
+
+    pub async fn get_runs_by_id(&self, name: String, ids: Vec<u32>) -> Result<Vec<RunAge>> {
+        self.db.get_runs_by_id(name, ids).await
     }
 
     pub async fn get_resume_time(&self, name: String) -> Result<DateTime<Utc>> {

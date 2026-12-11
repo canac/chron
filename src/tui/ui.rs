@@ -343,8 +343,8 @@ fn draw_logs(frame: &mut Frame, app: &App, area: Rect) {
     );
 
     if logs.missing {
-        let text = format!("Log file not found: {}", logs.path.display());
-        frame.render_widget(Paragraph::new(text.dim()).block(block), area);
+        let text = "Log expired or deleted".dim();
+        frame.render_widget(Paragraph::new(text).block(block), area);
         return;
     }
     if logs.line_count() == 0 {
